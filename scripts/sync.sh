@@ -40,8 +40,8 @@ done < <(find . -type f -name '*.md' ! -path './.*' ! -path './scripts/*' -print
 # 2) 被已发布笔记按文件名提到的非 md 附件（yaml/sql/图片等）
 : >"$TMP/att"
 while IFS= read -r -d '' f; do
-  b="$(basename "$f")"
-  xargs -0 grep -lF -- "$b" <"$TMP/md" >/dev/null 2>&1 && printf '%s\0' "${f#./}" >>"$TMP/att"
+  b="$(basename "$f")"; stem="${b%.*}"   # 笔记里常省略扩展名，按"含扩展名"或"不含扩展名"都算引用
+  xargs -0 grep -lF -- "$stem" <"$TMP/md" >/dev/null 2>&1 && printf '%s\0' "${f#./}" >>"$TMP/att"
 done < <(find . -type f ! -name '*.md' ! -name '.DS_Store' ! -path './.*' ! -path './scripts/*' -print0)
 
 cat "$TMP/md" "$TMP/att" | tr '\0' '\n' | sort -u >"$TMP/allowed"

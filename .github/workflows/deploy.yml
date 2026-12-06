@@ -1,0 +1,72 @@
+name: Deploy KBase to GitHub Pages
+
+# 本仓库只存放笔记；Quartz 在云端临时拉取并构建，本机无需安装。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  # 固定 Quartz 版本（v4 分支的某个提交），避免上游变更导致构建突然失败。升级时手动改这里。
+  QUARTZ_REF: d25a6eabf96751ffca56f8a8139272def7a65041
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout Quartz
+        uses: actions/checkout@v4
+        with:
+          repository: jackyzha0/quartz
+          ref: ${{ env.QUARTZ_REF }}
+
+      # 直接把笔记仓库检出为 Quartz 的 content 目录，并取全量历史（用于"最后修改时间"）
+      - name: Checkout notes into content/
+        uses: actions/checkout@v4
+        with:
+          path: notes
+          fetch-depth: 0
+
+      - name: Assemble site
+        run: |
+          rm -rf content
+          mv notes content
+          cp content/.quartz/quartz.config.ts quartz.config.ts
+          cp content/.quartz/quartz.layout.ts quartz.layout.ts
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          REPO="${GITHUB_REPOSITORY#*/}"
+          sed -i "s|__BASE_URL__|${OWNER}.github.io/${REPO}|" quartz.config.ts
+          grep -n baseUrl quartz.config.ts
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npx quartz build
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

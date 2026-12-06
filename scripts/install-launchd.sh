@@ -27,4 +27,4 @@ cat >"$PLIST" <<PL
 PL
 launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
 launchctl bootstrap "$DOMAIN" "$PLIST"
-echo "已安装：$PLIST（每 30 分钟；日志 ~/Library/Logs/kbase-sync.log）"
+echo "已安装：${PLIST} (每 30 分钟；日志 ~/Library/Logs/kbase-sync.log)"

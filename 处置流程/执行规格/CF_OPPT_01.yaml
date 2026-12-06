@@ -1,0 +1,52 @@
+# CF_OPPT_01 优质搜索词与搜索品收割
+# 业务说明：../业务说明/CF_OPPT_01 优质搜索词与搜索品收割.md
+# 公共约定：_common.yaml；参数默认值：广告策略引擎-处置层框架设计 §5.6
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+# 诊断的判定标准、统计周期见 ../../诊断/执行规格/；本文件只引用诊断编号
+
+flow_id: CF_OPPT_01
+flow_type: COMBO
+version: 3
+enabled_by_default: true
+scope: ASIN_TERM                                  # ASIN = 推广 ASIN（promote_asin_dimension：子 / 父 ASIN）
+entry:
+  - diagnosis: [AD_PERF_04]
+    object_types: [SEARCH_TERM_BY_ASIN, SEARCH_ASIN_BY_ASIN]
+    when: >-
+      orders_30d >= ${harvest_min_orders}
+      AND cpc > ${lowbid_cpc_threshold}
+      AND inv_status == SUFFICIENT
+      AND NOT is_targeted_in_asin(term)
+states:
+  S1:
+    branch:
+      - when: "object_type == SEARCH_TERM AND aba_rank <= ${big_word_aba_rank}"
+        actions:
+          - action: CREATE_CAMPAIGN
+            role: HARVEST
+            structure: DEDICATED_CAMPAIGN_DEDICATED_AD_GROUP
+            params: {match: PHRASE, bid: "source_bid * ${harvest_bid_ratio}", budget: "${harvest_budget_term}",
+                     portfolio: source_portfolio, name: "SP_AI_添加投放大词_{asin}_{term}_{match}"}
+      - when: "object_type == SEARCH_TERM AND aba_rank > ${big_word_aba_rank}"
+        actions:
+          - action: CREATE_CAMPAIGN_OR_REUSE
+            role: HARVEST
+            structure: SHARED_CAMPAIGN_SHARED_AD_GROUP   # 每个推广 ASIN 一个小词收割活动
+            params: {match: EXACT, bid: "source_bid * ${harvest_bid_ratio}", budget: "${harvest_budget_term}",
+                     portfolio: source_portfolio, name: "SP_AI_添加投放小词_{asin}_{term}_{match}"}
+      - when: "object_type == SEARCH_ASIN"
+        actions:
+          - action: CREATE_CAMPAIGN_OR_REUSE
+            role: HARVEST
+            structure: SHARED_CAMPAIGN_DEDICATED_AD_GROUP
+            params: {match: EXACT, bid: "source_bid * ${harvest_bid_ratio}", budget: "${harvest_budget_asin}",
+                     portfolio: source_portfolio, name: "SP_AI_添加投放品_{asin}_{target}"}
+    to: S2
+  S2:
+    observe: {base_days: 14, metric: conversion}
+    to: END_HANDOVER                             # 交给基础流程常规管理
+product_ads: source_ad_group_products             # 新建活动的推广品：沿用来源广告组（父 ASIN 维度时含该父 ASIN 下在投的子 ASIN）
+source_negation: false                           # 不在源广告组否定
+end_states: [END_HANDOVER]
+evaluation:
+  metrics: [new_targeting_orders, asin_orders, asin_acos]

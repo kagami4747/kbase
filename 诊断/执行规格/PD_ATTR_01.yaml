@@ -1,0 +1,21 @@
+# PD_ATTR_01 商品点击率偏低
+# 业务说明：../业务说明/PD_ATTR_01 商品点击率偏低.md
+# 公共约定：_common.yaml；信号字段见 广告策略引擎-信号层工程实践方案 S2-1、S6-3
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+
+diag_id: PD_ATTR_01
+version: 2
+trend_adjust: false
+variants:
+  - object_types: [PROMOTE_ASIN]                 # 推广 ASIN，维度见 _common.yaml promote_asin_dimension
+    source: AUTO_TARGET                          # 自动广告定向组（投放层对象），避免和搜索词层重复计数
+    filter: {auto_group: "${ref_auto_groups}"}   # 可比口径：只统计紧密匹配 + 宽泛匹配，同类商品、关联商品不计入
+    conf: p_pd_attr_01                           # P(CTR < ctr_base_auto * ${ctr_low_coef})，Beta：曝光为试验次数、点击为成功次数
+thresholds:
+  ctr_low_th: "ctr_base_auto * ${ctr_low_coef}"  # ctr_base_auto 为自动广告口径（同样只含紧密 + 宽泛）的类目 × 生命周期基线（信号层 S2-1）
+severity: {metric: "ctr_asin_auto / ctr_base_auto"}   # 越小越严重
+outputs: [ctr_asin_auto, ctr_base_auto]
+applicable: "has_auto_ad(promote_asin)"          # 没有自动广告的推广 ASIN 不输出；曝光不足以达到 conf_floor 时同样不输出
+consumers:
+  - human: LISTING_OPTIMIZATION_HINT             # 输出给运营，不执行广告动作
+  - flow: BF_TRGT_04                                  # 不处理的情况：推广 ASIN 处于 PD_ATTR_01 时不提价

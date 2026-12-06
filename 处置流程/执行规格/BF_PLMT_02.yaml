@@ -1,0 +1,30 @@
+# BF_PLMT_02 广告位提溢价
+# 业务说明：../业务说明/BF_PLMT_02 广告位提溢价.md
+# 公共约定：_common.yaml；参数默认值：广告策略引擎-处置层框架设计 §5.6
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+# 诊断的判定标准、统计周期见 ../../诊断/执行规格/；本文件只引用诊断编号
+
+flow_id: BF_PLMT_02
+flow_type: BASIC
+version: 3
+trigger:
+  diagnosis: [AD_PERF_04]
+  object_types: [PLACEMENT]
+preconditions:
+  - obj_enabled
+  - inv_status == SUFFICIENT
+  - budget_status == SUFFICIENT
+  - current_placement_bid <= ${placement_up_skip_above}
+steps:
+  - step: S1
+    action: PLACEMENT_UP
+    size: {points: "${placement_step}", multiplier: expand}
+    limits: {cap: "${placement_cap}"}
+    observe: {base_days: 14, metric: conversion}
+repeat:
+  step: S1
+  until: "NOT still_diagnosed OR current_placement_bid >= ${placement_cap}"
+on_diagnosis_change:
+  - {to: AD_PERF_02, then: {withdraw_last: true, end: true}}
+evaluation:
+  per_step: {metrics: [placement_orders, campaign_acos], compare: before_after, window: observe, attr_wait_days: "${attr_lag_days}"}   # 观察期最近 attr_lag_days（2）天留作归因期，不参与评估

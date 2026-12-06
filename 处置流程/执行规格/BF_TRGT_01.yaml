@@ -1,0 +1,53 @@
+# BF_TRGT_01 投放对象减损
+# 业务说明：../业务说明/BF_TRGT_01 投放对象减损.md
+# 公共约定：_common.yaml；参数默认值：广告策略引擎-处置层框架设计 §5.6
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+# 诊断的判定标准、统计周期见 ../../诊断/执行规格/；本文件只引用诊断编号
+
+flow_id: BF_TRGT_01
+flow_type: BASIC
+version: 5
+irreversible_evidence: ${irreversible_min_evidence_days}   # 不可逆步骤需至少 30 天数据满足诊断条件（_common.yaml gates.IRREVERSIBLE_EVIDENCE）
+trigger:
+  diagnosis: [AD_PERF_01, AD_PERF_02]
+  object_types: [KEYWORD, TARGET, AUTO_TARGET]
+progress: FROM_ACTION_LOG                        # 进度由完整操作日志（含运营手动操作）推导，见处置层框架设计 §2.4
+guards: [TRAFFIC_FLOOR, SEASONAL_EXCLUDE]        # 收缩类公共约束，见 _common.yaml shrink_guards
+entry:
+  default: S1
+  by_history:
+    - {when: "last_instance_result == FAILED_AT(S2)", start_at: S2}
+steps:
+  - step: S1
+    action: BID_DOWN
+    size: {formula: "${bid_down_gain} * (1 - 1 / acos_gap_high)", min: "${bid_down_min}", max: "${bid_down_max}", multiplier: shrink}
+    size_by_diagnosis:
+      AD_PERF_01: {value: "${bid_down_max}", multiplier: shrink}   # 零单没有 ACOS，取最大幅度
+    limits: {floor: "${bid_floor}"}
+    observe: {base_days: 7, metric: conversion}   # 5 天评估 + 2 天归因
+    advance_if: "still_diagnosed AND (diagnosis == AD_PERF_01 OR improve_pct < ${improve_pct_threshold})"
+  - step: S2
+    action: BID_DOWN
+    size: {formula: "${bid_down_gain} * (1 - 1 / acos_gap_high)", min: "${bid_down_min}", max: "${bid_down_max}", multiplier: shrink}
+    limits: {floor: "${bid_floor}"}
+    observe: {base_days: 7, metric: conversion}   # 5 天评估 + 2 天归因
+    advance_if: "still_diagnosed AND improve_pct < ${improve_pct_threshold}"
+    skip_when: "diagnosis == AD_PERF_01"          # AD_PERF_01 只降一次，更快进入暂停
+  - step: S3
+    action: PAUSE_TARGETING
+    terminal: true
+exceptions:
+  - {when: "is_core_word AND NOT has_isolate_campaign(asin, term)", then: {handover: CF_PROB_01}}
+  - {when: "campaign_role == ISOLATE", then: {skip: true}}
+  - {when: "campaign_role == LOWBID AND diagnosis == AD_PERF_02", then: {skip: true}}
+  - {when: "campaign_role == LOWBID AND diagnosis == AD_PERF_01", then: {skip_steps: [S1, S2]}}   # 捡漏竞价已很低，直接判断是否暂停
+  - {when: "diagnosis == AD_PERF_02 AND sibling_count < 2", then: {max_step: S2}}
+  - {when: "diagnosis == AD_PERF_02 AND order_share >= ${order_share_protect}", then: {max_step: S2}}
+  - {when: "diagnosis == AD_PERF_02 AND (is_brand_word OR is_seasonal_word)", then: {max_step: S2}}
+  - {when: "diagnosis == AD_PERF_01 AND sibling_count < 2", then: {skip: true, note: 交由 BF_CAMP_01}}
+  - {when: "diagnosis == AD_PERF_01 AND order_share >= ${order_share_protect}", then: {skip: true}}
+  - {when: "diagnosis == AD_PERF_01 AND (is_brand_word OR is_seasonal_word)", then: {skip: true}}
+  - {when: "current_bid <= ${bid_floor}", then: {skip_steps: [S1, S2]}}
+evaluation:
+  per_step: {metric: acos, compare: before_after, window: observe, attr_wait_days: "${attr_lag_days}"}    # AD_PERF_01 看是否开始出单；观察期最近 attr_lag_days（2）天留作归因期，不参与评估，只评估之前的 5 天
+  final: {metrics: [obj_wasted_spend, asin_orders], compare: before_after, window: {before_days: 7, after_days: 7, attr_wait_days: 7}}   # 暂停前 7 天 vs 暂停后第 1–7 天；第 14 天取数，留足归因期

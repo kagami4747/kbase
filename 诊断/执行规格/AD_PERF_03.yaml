@@ -1,0 +1,20 @@
+# AD_PERF_03 高效但贵
+# 业务说明：../业务说明/AD_PERF_03 高效但贵.md
+# 公共约定：_common.yaml；信号字段见 广告策略引擎-信号层工程实践方案 S5
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+
+diag_id: AD_PERF_03
+version: 7
+trend_adjust: true                               # 按 _common.yaml 的 trend 规则修正；终点与高 ACOS 线比较（p_end_bad）
+thresholds:
+  acos_high_th: "same_as AD_PERF_02"                    # 与 AD_PERF_02 共用高 ACOS 线（非活动系数）
+  cvr_low_th: "same_as AD_PERF_02"                      # 与 AD_PERF_02 共用低转化阈值：转化率只按这一条线区分 AD_PERF_02 / AD_PERF_03
+variants:
+  - object_types: [KEYWORD, TARGET, AUTO_TARGET]
+    require: "orders > 0"
+    conf: p_ad_perf_03                                   # P(ACOS 高于高 ACOS 线 且 转化率不低于低转化阈值)
+severity: {metric: acos_gap_high, also: [excess_cost_high, cpc_idx]}
+outputs: [acos_gap_high, excess_cost_high, cause]
+cause:                                           # 不参与诊断是否成立，处置按 cause 选择动作
+  CPC_HIGH: "cpc > cpc_base * ${cpc_high_coef}"  # 点击贵
+  OTHER: "otherwise"                             # CPC 不高：多为客单价偏低或目标偏严，降价效果有限

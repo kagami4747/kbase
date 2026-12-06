@@ -1,0 +1,60 @@
+# 处置流程公共约定（所有流程共用）
+# 索引：../处置流程索引.md
+# 动作原语的类别：BID_DOWN / BID_UP / PLACEMENT_DOWN / PLACEMENT_UP / BUDGET_DOWN / BUDGET_UP / BUDGET_RESTORE / WITHDRAW 为 REVERSIBLE；PAUSE_TARGETING / PAUSE_CAMPAIGN / NEGATE 为 IRREVERSIBLE；CREATE_CAMPAIGN / ADD_TARGETING 为 STRUCTURAL；PAUSE_PRODUCT_AD 为 IRREVERSIBLE；SET_BID_STRATEGY 为 REVERSIBLE（设计中）。
+
+shrink_guards:                               # 收缩类流程的公共约束（处置层框架设计 §5.7），流程用 guards 引用
+  TRAFFIC_FLOOR:                             # 流量保底：上一步动作之后日均曝光低于动作前该比例时，不再继续收缩
+    ratio: ${traffic_floor_ratio}            # 30%
+    on_hit: GO_TO_PAUSE_CHECK_OR_END
+  SEASONAL_EXCLUDE:                          # 季节趋势词，或统计周期落在季节性波动期（季节系数显示同期下降）：只观察
+    on_hit: OBSERVE_ONLY
+progress:                                    # 流程进度（处置层框架设计 §2.4）
+  FROM_ACTION_LOG:                           # 由完整操作日志（含运营手动操作）推导，不用实例自己的步骤计数
+    same_direction: COUNT_AS_DONE            # 运营已做过同方向动作：算作已完成
+    reverse_direction:                       # 运营反向调整：实例暂停并记录为被拒绝的处置（仲裁 A15）
+      hold_days: ${operator_revert_hold_days}   # 14
+      record_as: REJECTED_ACTION
+
+defaults:
+  preconditions: [obj_enabled]              # 对象、广告组、活动均为投放中
+  exit:
+    recovered_days: ${exit_recovered_days}   # 14
+    timeout_days: ${exit_timeout_days}       # 60
+  observe:
+    min_clicks: 10                           # 以转化为指标的步骤，观察期内的最低点击数
+    conversion_min_days: attr_lag_days + 5   # 以转化为指标的步骤，观察期下限：5 天评估期 + 归因期
+  terminal_review:                           # 终止步骤（暂停、否定）执行后的复查：前后各 7 天对比，后 7 天再留足归因期
+    compare: before_after
+    before_days: 7                           # 动作前 7 天
+    after_days: 7                            # 动作后第 1–7 天
+    attr_wait_days: 7                        # 归因期：等后 7 天的点击归因完整
+    review_day: after_days + attr_wait_days  # 14：动作后第 14 天取数，不直接统计动作后 14 天合计
+  side_effect:                               # 所有流程通用：观察期结束时明显变差
+    when: worsened
+    then: {withdraw_last: true, route: AGENT_OR_HUMAN}
+  trend_labels:                              # 诊断层趋势修正输出的标签（诊断目录索引"趋势判断"）
+    IMPROVING:  {hold_advance: true}         # 好转中：本次不推进到下一步，多观察一个周期
+    RECOVERING: {hold_advance: true}         # 恢复中：诊断已不输出；流程实例暂停推进
+    WORSENING:  {priority_boost: true}       # 恶化：正常推进，排序优先
+    WEAKENING:  {block_expand: true}         # 转弱：放量类步骤暂停
+
+gates:                                       # 由方向倾向 t 推导（主方案 §4.3.3）
+  REVERSIBLE:   0.7 + 0.10 * tilt
+  IRREVERSIBLE: 0.9 + 0.05 * tilt
+  STRUCTURAL:   by_flow_entry                # 结构性动作由组合流程入口条件把关，初期仅建议
+  IRREVERSIBLE_EVIDENCE:                     # 不可逆动作的证据要求（处置层框架设计 §3.2）
+    min_days: ${irreversible_min_evidence_days}   # 30：至少 30 天的数据满足诊断判定标准
+    source: diagnosis.long_evidence          # 诊断层输出的长周期证据（long_conf ≥ IRREVERSIBLE 门槛）
+    truncate: EXCLUDE_ACTIVE_INSTANCE        # 本流程实例自己的调价不截断
+    require_still_diagnosed_after_last_action: true
+    blocked_by_trend: [IMPROVING, RECOVERING]
+    on_fail:
+      multi_step: STAY_AT_CURRENT_STEP       # 多步流程停留在当前可逆步骤继续观察
+      single_step: SKIP                      # 一步完成的流程本次不处理
+
+size_multipliers:
+  shrink: 1.0 - 0.5 * tilt
+  expand: 1.0 + 0.5 * tilt
+  observe: "tilt >= 0 ? 1.0 + 0.5 * tilt : 1.0 + 0.3 * tilt"
+
+campaign_roles: [NORMAL, ISOLATE, LOWBID, HARVEST, TEST]   # 可扩展；只有系统创建的活动会有非 NORMAL 角色

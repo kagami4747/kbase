@@ -1,0 +1,33 @@
+# BF_CAMP_01 活动减损
+# 业务说明：../业务说明/BF_CAMP_01 活动减损.md
+# 公共约定：_common.yaml；参数默认值：广告策略引擎-处置层框架设计 §5.6
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+# 诊断的判定标准、统计周期见 ../../诊断/执行规格/；本文件只引用诊断编号
+
+flow_id: BF_CAMP_01
+flow_type: BASIC
+version: 3
+irreversible_evidence: ${irreversible_min_evidence_days}   # 不可逆步骤需至少 30 天数据满足诊断条件（_common.yaml gates.IRREVERSIBLE_EVIDENCE）
+trigger:
+  diagnosis: [AD_PERF_01, AD_PERF_02]
+  object_types: [CAMPAIGN]
+progress: FROM_ACTION_LOG                        # 进度由完整操作日志（含运营手动操作）推导，见处置层框架设计 §2.4
+guards: [TRAFFIC_FLOOR, SEASONAL_EXCLUDE]        # 收缩类公共约束，见 _common.yaml shrink_guards
+steps:
+  - step: S1
+    action: BUDGET_DOWN
+    size: {value: "${campaign_budget_down_step}", multiplier: shrink}
+    observe: {base_days: 7, metric: conversion}
+    advance_if: "still_diagnosed"
+    skip_when: "current_budget <= ${campaign_budget_down_min} OR budget_schedule_enabled"
+  - step: S2
+    action: PAUSE_CAMPAIGN
+    terminal: true
+exceptions:
+  - {when: "campaign_role IN [ISOLATE, TEST]", then: {skip: true}}
+  - {when: "diagnosis == AD_PERF_02 AND has_good_or_new_sibling", then: {skip: true}}
+  - {when: "diagnosis == AD_PERF_02 AND order_share >= ${order_share_protect}", then: {max_step: S1}}
+  - {when: "diagnosis == AD_PERF_01 AND order_share >= ${order_share_protect}", then: {skip: true}}
+evaluation:
+  per_step: {metrics: [campaign_wasted_spend, campaign_acos], compare: before_after, window: observe, attr_wait_days: "${attr_lag_days}"}   # 观察期最近 attr_lag_days（2）天留作归因期，不参与评估
+  final: {metrics: [asin_acos, asin_orders], compare: before_after, window: {before_days: 7, after_days: 7, attr_wait_days: 7}}   # 暂停前 7 天 vs 暂停后第 1–7 天；第 14 天取数，留足归因期

@@ -1,0 +1,34 @@
+# CF_OPPT_02 低价捡漏
+# 业务说明：../业务说明/CF_OPPT_02 低价捡漏.md
+# 公共约定：_common.yaml；参数默认值：广告策略引擎-处置层框架设计 §5.6
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+# 诊断的判定标准、统计周期见 ../../诊断/执行规格/；本文件只引用诊断编号
+
+flow_id: CF_OPPT_02
+flow_type: COMBO
+version: 5
+enabled_by_default: true
+scope: ASIN_TERM                                  # ASIN = 推广 ASIN（promote_asin_dimension：子 / 父 ASIN）
+entry:
+  - diagnosis: [AD_TRAF_03]
+    object_types: [SEARCH_TERM_BY_ASIN]
+    when: >-
+      inv_status == SUFFICIENT
+      AND NOT in_lowbid_campaign(asin, term)
+states:
+  S1:
+    actions:
+      - action: ADD_TARGETING_OR_CREATE
+        target: lowbid_campaign                  # 每个推广 ASIN 一个捡漏活动、一个广告组
+        role: LOWBID
+        params: {match: "${lowbid_match}", bid: lowbid_bid, budget: "${lowbid_budget}",
+                 product_ads: source_ad_group_products,
+                 name: "SP_AI_捡漏投放_{asin}_{term}_{match}"}
+        # lowbid_bid = clamp(bid_line × ${lowbid_bid_ratio}, ${lowbid_bid_min}, ${lowbid_bid_max})，来自 AD_TRAF_03 输出（信号层 S2-5）
+    to: END_PROTECTED
+protection:                                      # 捡漏投放的长期保护
+  skip_flows: [BF_TRGT_02, BF_TRGT_03, BF_TRGT_04]
+  skip_flow_diagnosis: {BF_TRGT_01: [AD_PERF_02], BF_CAMP_01: [AD_PERF_02]}   # 只允许 AD_PERF_01 的减损：捡漏竞价已很低，BF_TRGT_01 跳过降价、直接判断是否暂停
+end_states: [END_PROTECTED]
+evaluation:
+  metrics: [lowbid_cpc_vs_source_cpc, lowbid_acos]

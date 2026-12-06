@@ -1,0 +1,36 @@
+# PD_CONV_01 商品转化率偏低
+# 业务说明：../业务说明/PD_CONV_01 商品转化率偏低.md
+# 公共约定：_common.yaml；信号字段见 广告策略引擎-信号层工程实践方案 S2-1、S4（S6 待补充）
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+
+diag_id: PD_CONV_01
+version: 2
+domain: PRODUCT                                  # 以下五项为诊断层框架设计 §4.1 的属性
+category: CONVERSION
+polarity: PROBLEM
+actionability: HINT
+enabled: true
+trend_adjust: false
+variants:
+  - object_types: [PROMOTE_ASIN]                 # 推广 ASIN，维度见 _common.yaml promote_asin_dimension
+    source: AUTO_TARGET                          # 条件①：自动广告定向组（投放层对象），避免和搜索词层重复计数
+    filter: {auto_group: "${ref_auto_groups}"}   # 可比口径：只统计紧密匹配 + 宽泛匹配，同类商品、关联商品不计入
+    scope: ${conv_scope}                         # AD：订单 ÷ 点击；SESSION：订单 ÷ 会话（会话数入库后启用，不使用 filter）
+    conf: p_pd_conv_01                           # P(CVR < cvr_conv_low_th)，Beta：点击为试验次数、订单为成功次数
+    require: "p_pd_conv_01_head >= conf_floor"   # 条件②：头部定向组合计转化率同样偏低（仅 AD 口径）
+head:                                            # 头部定向组：在同一口径（filter）内按点击降序累计到 conv_head_click_share 的对象
+  object_types: [AUTO_TARGET]                    # 按广告组主推广子 ASIN 归属推广 ASIN
+  filter: {auto_group: "${ref_auto_groups}"}
+  click_share: ${conv_head_click_share}
+  conf: p_pd_conv_01_head                        # P(CVR_head < cvr_conv_low_th)
+thresholds:
+  cvr_conv_low_th: "cvr_base_auto * ${cvr_conv_low_coef}"   # cvr_base_auto 为自动广告口径（只含紧密 + 宽泛）的类目 × 生命周期基线（信号层 S2-1）
+applicable: "has_auto_ad(promote_asin)"          # 没有自动广告的推广 ASIN 不输出；点击不足以达到 conf_floor 时同样不输出
+exclude_days: [UNSELLABLE]                       # 不可售的日子不计入（PD_SELL_01）；场景剔除见 _common.yaml window
+severity: {metric: "cvr_asin_auto / cvr_base_auto"}   # cvr_idx_asin，越小越严重
+outputs: [cvr_asin_auto, cvr_base_auto, cvr_head, head_obj_cnt, ad_cost, low_perf_cost_share, cause_hints]   # ad_cost 取推广 ASIN 全部广告花费
+low_perf_cost_share: "cost(AD_PERF_01 ∪ AD_PERF_02 objects under promote_asin) / ad_cost"   # 在对象级诊断之后计算
+cause_hints: [PD_REPU_01, PD_SELL_01, PRICE_PCTL_HIGH, NO_PROMOTION]   # 同时成立时列出，只用于解释
+consumers:
+  - human: LISTING_OPTIMIZATION_HINT             # 输出给运营，不执行广告动作
+  - arbitration: ATTRIBUTION_SUPPRESSION         # 处置层归因抑制（框架设计 §5.2）：low_perf_cost_share >= 阈值时暂缓不可逆收缩

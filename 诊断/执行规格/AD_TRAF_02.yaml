@@ -1,0 +1,81 @@
+# AD_TRAF_02 流量下降
+# 业务说明：../业务说明/AD_TRAF_02 流量下降.md
+# 公共约定：_common.yaml；信号字段待在 广告策略引擎-信号层工程实践方案 S6 补充
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+
+diag_id: AD_TRAF_02
+version: 3
+domain: AD                                       # 以下六项为诊断层框架设计 §4.1 的属性
+category: TRAFFIC
+polarity: PROBLEM
+exclusive_group: TRAFFIC                         # 与 AD_TRAF_01 按定义互斥（开广 ≤ new_object_days vs ≥ 35 天）
+actionability: HINT                              # normal_decline 为真时降为 DISPLAY（只标注，不告警）
+enabled: true
+trend_adjust: false                              # 不使用趋势修正；DECLINE 形态的趋势检验是判定本身，是 _common.yaml trend.no_trigger 的例外
+patterns:
+  DROP:                                          # 骤降：最近 7 天 vs 此前 4 个完整周
+    window:
+      type: RECENT_VS_BASE
+      recent_days: ${traf_drop_recent_days}      # 7：截止日往前 7 天
+      base_weeks: ${traf_drop_base_weeks}        # 4：当前期之前的 4 个完整周
+      min_valid_days: {base: 21, recent: 5}      # 不足则本期不判断
+    require: >-
+      days_since_created >= recent_days + 7 * base_weeks
+      AND base_clicks / base_valid_days >= ${traf_drop_min_base_clicks}
+      AND recent_impr_7d <= base_impr_7d * (1 - ${traf_drop_ratio})
+      AND drop_z <= -${traf_drop_z}
+    test:                                        # 离散校正的泊松检验（周度）
+      mu: "mean(W1..W4)"                         # 基准期周曝光均值，按有效天数折算到 7 天
+      phi: "max(1, sum((Wi - mu)^2 / mu) / (base_weeks - 1))"
+      drop_z: "(recent_impr_7d - mu) / sqrt(phi * mu)"
+  DECLINE:                                       # 趋势下降：周曝光趋势显著向下
+    window:
+      type: WEEKLY_TREND
+      weeks_sequence: ${traf_decl_weeks}         # [8, 13]：依次尝试，取第一个满足的周数；只用完整的周
+      min_valid_days_per_week: 4                 # 不足的周不计入；有效周少于 6 则本期不判断
+    require: >-
+      days_since_created >= 56
+      AND weekly_clicks_avg >= ${traf_decl_min_weekly_clicks}
+      AND trend_z <= -${traf_drop_z}
+      AND trend_end / trend_start <= 1 - ${traf_decl_ratio}
+    test:                                        # 与 _common.yaml trend 同一方法：加权泊松回归斜率（得分检验），Pearson 离散校正
+      method: WEIGHTED_POISSON_SLOPE
+      dispersion_correction: true
+  priority: [DROP, DECLINE]                      # 同时满足时 pattern = DROP
+exclude_days: [UNSELLABLE, SALES_EVENT]          # 两种形态都剔除不可售日、销售事件期间（kb_sales_event）
+truncate_on: TRAFFIC_REDUCING_CHANGE             # 比较范围不早于最近一次降流量变更；截断后不足 base_weeks 周（DROP）/ 8 周（DECLINE）则不判断
+traffic_reducing_change:                         # 降流量变更（来源：动作账本 + 广告变更历史）
+  - BID_DECREASE                                 # 降幅 ≥ ${material_bid_change}
+  - PAUSE_OR_ARCHIVE
+  - BUDGET_DECREASE                              # 活动
+  - PLACEMENT_BID_DECREASE
+  - NEGATIVE_ADDED                               # 所在广告组 / 活动新增否词、否品
+variants:
+  - object_types: [KEYWORD, TARGET, AUTO_TARGET]
+    truncate_scope: [SELF, PARENT_CAMPAIGN]      # 自身或所在活动的降流量变更都截断
+  - object_types: [CAMPAIGN, PROMOTE_ASIN]       # 推广 ASIN 维度见 _common.yaml promote_asin_dimension
+    truncate_scope: [SELF]                       # 只截断自身变更（活动降预算、暂停、降溢价）
+    like_for_like: true                          # 子对象变更不截断：只统计两期都在投、比较范围内无降流量变更的投放对象曝光
+    child_source: [KEYWORD, TARGET, AUTO_TARGET]
+conf: none                                       # 不使用 Beta 置信度，以 drop_z / trend_z 控制误报
+severity: {metric: "1 - recent_impr_7d / base_impr_7d", also: [lost_clicks]}   # drop_ratio；DECLINE 取趋势线终点相对起点的降幅；lost_clicks = 基准日均点击 × 当前期有效天数 − 当前期点击
+outputs: [pattern, drop_ratio, drop_z, trend_z, lost_clicks, funnel_change, causes, primary_cause, normal_decline, compare_range, excluded_child_cnt]
+funnel_change: [clicks, ctr, cpc]                # 两期对比
+causes:                                          # 诊断成立后判断；primary_cause 按 cause_priority 取第一个命中
+  DELIVERY_BLOCKED: "campaign / ad_group 暂停、拒审，或 portfolio 预算上限已达"
+  SELLABILITY: "部分日子购物车或可售状态异常"   # 完全不可售的日子已剔除，由 PD_SELL_01 说明
+  ENTRY_SHRINK: "有曝光的搜索词 / 投放入口数较基准期下降 >= ${traf_entry_shrink_ratio}，且不是自身否词、暂停造成"
+  OUTBID: "曝光份额下降，或同类对象 CPC 上涨"
+  BUDGET_LIMITED: "所在活动当前期预算不足的小时明显增多"
+  RANK_DROP: "自然排名较基准期下降"
+  SEASONAL: "季节系数显示去年同期同样下降"
+  POST_EVENT: "recent_start - last_event_end <= ${traf_drop_post_event_days}"   # 当前期起点在销售事件结束后 14 天内；SEASONAL 的季节系数剔除销售事件，两者不重叠
+  PARENT_DROP: "所在推广 ASIN 或活动同时处于 AD_TRAF_02"   # 只用于聚合展示，不参与 primary_cause
+  UNKNOWN: "otherwise"
+cause_priority: [DELIVERY_BLOCKED, SELLABILITY, ENTRY_SHRINK, OUTBID, BUDGET_LIMITED, RANK_DROP, SEASONAL, POST_EVENT, UNKNOWN]
+normal_decline: "causes ⊆ {SEASONAL, POST_EVENT, PARENT_DROP} AND causes ∩ {SEASONAL, POST_EVENT} ≠ ∅"   # 正常下降：只标注，不告警
+consumers:                                       # 按 primary_cause 路由；目前都没有自动处置
+  - human: TRAFFIC_DECLINE_HINT                  # 输出给运营，附原因；normal_decline 时只标注
+  - route:
+      ENTRY_SHRINK: CF_OPPT_03                   # 竞品流量推荐，流程待设计
+      OUTBID: TBD                                # 对象处于 AD_PERF_04 时可考虑提价类流程，待评估

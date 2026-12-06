@@ -1,0 +1,36 @@
+# PD_INVT_01 库存风险
+# 业务说明：../业务说明/PD_INVT_01 库存风险.md
+# 公共约定：_common.yaml；信号字段见 广告策略引擎-信号层工程实践方案 S6-4
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+
+diag_id: PD_INVT_01
+version: 7
+trend_adjust: false                              # 大促和季节变化已体现在预测销量中
+variants:
+  - object_types: [ASIN]
+    stock: "fba_available + fba_reserved"        # 不计入在途库存（无可靠到货日期）
+    baseline_sales:
+      window: ADAPTIVE                           # 依次看 window.sequence，取第一个估计足够稳定的周期
+      precision: ${inv_sales_rel_err}            # 基线日销量的相对误差上限（默认 20%）
+      exclude_days: [SALES_EVENT, STOCKOUT]      # 销售事件、断货；BF_CAMP_03 降预算期间初版不剔除
+    forecast:
+      daily_units: "baseline_units * season_coef(d) * event_coef(d)"
+      horizon_days: ${inv_forecast_days}         # 90 天内卖不完视为充足
+      season_coef:
+        method: "last_year_units(d-364 ± 3) / last_year_units(baseline_window - 364)"   # 两段都剔除去年的销售事件和断货日
+        source_order: [ASIN, CATEGORY, NONE]     # ASIN 去年基线周期销量 >= ${season_min_units} 才用 ASIN；NONE 取 1
+        clamp: ["${season_coef_min}", "${season_coef_max}"]
+      event_coef:
+        calendar: kb_sales_event                 # 平台按站点预置 + 租户自定义，可限定 ASIN
+        source_order: [ASIN_LAST_SAME_EVENT, CATEGORY_LIFECYCLE_MEDIAN, EVENT_DEFAULT]   # 事件期间断过货的历史不用
+    metric: "inv_days = days until cumsum(forecast daily_units) >= stock"   # 最后一天按比例折算
+    levels:
+      SEVERE: "inv_days < ${inv_severe_days}"
+      NORMAL: "inv_days < ${inv_normal_days}"
+      SUFFICIENT: "inv_days >= ${inv_normal_days}"   # 供 BF_CAMP_03 撤回使用
+    conf: pending                                # 待设计：预测销量不确定性下的断货概率
+object_mapping:
+  PRODUCT_AD: own_asin                           # 推广品：取自身 ASIN 的库存
+  CAMPAIGN: top_spend_child_asin                 # 活动：取花费最大的子 ASIN
+severity: {metric: level}
+outputs: [severity, stockout_date, stockout_event, season_src, event_src]

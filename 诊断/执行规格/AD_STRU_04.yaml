@@ -1,0 +1,26 @@
+# AD_STRU_04 时段转化差异
+# 业务说明：../业务说明/AD_STRU_04 时段转化差异.md
+# 公共约定：_common.yaml；信号字段见 广告策略引擎-信号层工程实践方案 S2-6、S6-5
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+
+diag_id: AD_STRU_04
+version: 2
+trend_adjust: false
+variants:
+  - object_types: [CAMPAIGN]
+    source: CAMPAIGN_HOURLY                      # 亚马逊 AMS 小时级数据，按站点当地时间汇总到时段
+    dayparts: ${daypart_count}                   # 默认 6 段、每段 4 小时
+    day_types: [WEEKDAY, WEEKEND]                # 工作日 / 周末分开，每个时段只与同类日子的其余时段比较
+    fallback:                                    # 活动自有时段点击 < ${daypart_min_clicks} 时，按顺序取第一个有数据的层级
+      order: [CHILD_ASIN, PARENT_ASIN, CATEGORY] # CHILD_ASIN 为活动花费最大的子 ASIN；promote_asin_dimension = PARENT 时跳过 CHILD_ASIN
+      compute_on: FALLBACK_LEVEL                 # 指数和置信度都用兜底层级自己的数据计算
+    require: >-
+      cost / window_days >= budget_scale_line
+      AND budget_status == INSUFFICIENT
+      AND p_ad_stru_04 >= ${conf_floor_observe}
+    conf: p_ad_stru_04                                   # max over (day_type, daypart)：P(cvr > cvr_rest * ${daypart_high_ratio}) 或 P(cvr < cvr_rest * ${daypart_low_ratio})
+budget_scale_line: "GREATEST(tenant_campaign_daily_cost_pctl(${budget_scale_pctl}), ${budget_scale_floor})"   # 信号层 S2-6，BF_CAMP_04 共用
+severity: {metric: "MAX over day_type (MAX(daypart_cvr_index) / MIN(daypart_cvr_index))"}
+outputs: [daypart_cvr_index, daypart_src, daypart_cpc]   # 均按 day_type × daypart 输出
+consumers:
+  - flow: BF_CAMP_05                                  # 暂缓

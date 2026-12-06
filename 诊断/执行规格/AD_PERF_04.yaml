@@ -1,0 +1,30 @@
+# AD_PERF_04 优质可放量
+# 业务说明：../业务说明/AD_PERF_04 优质可放量.md
+# 公共约定：_common.yaml；信号字段见 广告策略引擎-信号层工程实践方案 S5
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+
+diag_id: AD_PERF_04
+version: 12
+trend_adjust: true                               # 按 _common.yaml 的 trend 规则修正；终点与低 ACOS 线比较（p_end_good）
+thresholds:                                      # 按商品生命周期取系数，可按租户覆盖；活动不另设
+  cvr_high_th: "cvr_base * coef.cvr_high[lifecycle]"
+  acos_low_th: "target_acos * coef.acos_low[lifecycle]"        # target_acos 未设定时为类目平均 ACOS
+  coef:
+    cvr_high: {NEW: 1.2, MATURE: 1.0}
+    acos_low: {NEW: 1.0, MATURE: 0.8}
+require_all: "orders > 0"                         # 所有对象都要求有出单（与 AD_PERF_01 互斥）
+variants:
+  - object_types: [KEYWORD, TARGET, AUTO_TARGET]
+    require: >-
+      cpc <= cpc_base * ${cpc_high_coef}
+      AND (obj_type != KEYWORD OR (organic_rank > ${rank_top_n} AND ad_rank > ${rank_top_n}))   # 不在第一页前 10 位；无排名数据视为不在前列
+    conf: p_ad_perf_04                                   # P(CVR > max(cvr_high_th, cvr_bar_acos_low))
+  - object_types: [PRODUCT_AD, CAMPAIGN]
+    conf: p_ad_perf_04
+  - object_types: [PLACEMENT]
+    require: "P(placement_cvr > campaign_other_placements_cvr * ${placement_d3_ratio}) >= ${conf_floor_observe}"   # 同一统计周期内比较
+    conf: p_ad_perf_04
+  - object_types: [SEARCH_TERM_BY_ASIN, SEARCH_ASIN_BY_ASIN]   # 按推广 ASIN 汇总，维度见 _common.yaml promote_asin_dimension
+    conf: p_ad_perf_04
+severity: {metric: "1 - acos_gap_low"}             # acos_gap_low = acos_est / acos_low_th
+outputs: []

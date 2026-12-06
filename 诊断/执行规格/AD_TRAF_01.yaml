@@ -1,0 +1,19 @@
+# AD_TRAF_01 冷启动流量不足
+# 业务说明：../业务说明/AD_TRAF_01 冷启动流量不足.md
+# 公共约定：_common.yaml；信号字段见 广告策略引擎-信号层工程实践方案 S5
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+
+diag_id: AD_TRAF_01
+version: 8
+trend_adjust: false
+variants:
+  - object_types: [KEYWORD, TARGET, AUTO_TARGET, PRODUCT_AD]
+    window: SINCE_LAST_CHANGE                    # 从开广或最近一次实质性变更（取较晚者）到统计截止日
+    require: "days_since_created <= ${new_object_days} AND clicks / window_days < ${cold_click_rate}"
+    conf: none                                   # 计数判断，不使用 Beta 置信度
+severity: {metric: "${cold_click_rate} - clicks / window_days"}
+outputs: [traffic_block]
+traffic_block:                                   # 流量卡点，供 BF_TRGT_04 选择处理方式
+  impression_line: "${cold_click_rate} / ctr_base"   # 曝光线：按类目平均点击率带来冷启动点击线所需的日均曝光
+  LOW_IMPRESSION: "impressions / window_days < impression_line"
+  LOW_CTR: "impressions / window_days >= impression_line"

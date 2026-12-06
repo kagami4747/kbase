@@ -1,0 +1,41 @@
+# PD_ORGN_01 广告依赖度过高
+# 业务说明：../业务说明/PD_ORGN_01 广告依赖度过高.md
+# 公共约定：_common.yaml；信号字段待在 广告策略引擎-信号层工程实践方案 S6 补充
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+
+diag_id: PD_ORGN_01
+version: 2
+domain: PRODUCT                                  # 以下六项为诊断层框架设计 §4.1 的属性
+category: ORGANIC
+polarity: PROBLEM
+actionability: DISPLAY
+enabled: true
+trend_adjust: false
+window:
+  sequence: [14, 30, 60, 90]                     # 不使用 7 天：广告销售按点击日、总销售按下单日，短周期错位大
+  exclude_days: [UNSELLABLE]                     # 场景剔除见 _common.yaml window
+variants:
+  - object_types: [PROMOTE_ASIN]                 # 推广 ASIN，维度见 _common.yaml promote_asin_dimension；PARENT 时总销售按子 ASIN 加总
+    require: "total_units >= ${ad_dep_min_units}"
+    conf: p_pd_orgn_01                           # P(真实 ad_sales_share > ad_dep_line)：按日占比、以日总销售额加权，正态近似
+thresholds:
+  ad_dep_line: "coef.ad_dep_line[lifecycle]"     # 支持按类目、租户覆盖
+  coef:
+    ad_dep_line: {NEW: 0.9, MATURE: 0.6}
+metrics:
+  ad_sales_share: "ad_sales_same_sku / total_sales"   # SP + SB + SD 自身 SKU 归因销售额 ÷ dws_asin_sales_di.sales；单日限制在 [0, 1]
+  tacos: "ad_cost / total_sales"
+ramp_filter:                                     # 条件 ③：过滤短期加投；基准期 = 判定周期紧邻之前、等长的一段
+  skip_when: >-
+    base_ad_sales_share <= ad_dep_line
+    AND ad_cost >= base_ad_cost * ${ad_dep_ramp_ratio}
+    AND organic_sales_daily >= base_organic_sales_daily * ${organic_hold_ratio}
+  # 基准期占比已高于依赖线（长期依赖）、或自然销售日均下降（自然侧变弱）时不过滤
+pattern:
+  LONG_DEPENDENT: "base_ad_sales_share > ad_dep_line"
+  ORGANIC_DECLINING: "organic_sales_daily < base_organic_sales_daily * ${organic_hold_ratio}"
+severity: {metric: "ad_sales_share - ad_dep_line"}   # dep_gap
+outputs: [ad_sales_share, organic_sales_daily, tacos, acos_on_target, pattern, cause_hints]
+cause_hints: [PD_REPU_01, PD_CONV_01, ORGANIC_RANK_WEAK]   # 同时成立时列出，只用于解释
+consumers:
+  - goal: DEFAULT_MODE_REFERENCE                 # 目标层推断默认模式、运营调整目标时参考；不执行广告动作

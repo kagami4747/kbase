@@ -1,0 +1,25 @@
+# AD_TRAF_03 低价捡漏机会
+# 业务说明：../业务说明/AD_TRAF_03 低价捡漏机会.md
+# 公共约定：_common.yaml；信号字段见 广告策略引擎-信号层工程实践方案 S2-5、S6
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+
+diag_id: AD_TRAF_03
+version: 7
+trend_adjust: false
+variants:
+  - object_types: [SEARCH_TERM_BY_ASIN]          # 按推广 ASIN 汇总，维度见 _common.yaml promote_asin_dimension
+    window: ADAPTIVE_WEEKS                       # 依次看 window.weeks_sequence，取第一个有出单的周期
+    require: >-
+      orders > 0
+      AND COALESCE(top3_click_share, 0) <= ${lowbid_top3_share_max}
+      AND all_bids_above(term, bid_line)
+    conf: none                                   # 事实判断，不使用置信度
+concentration:                                   # 流量集中度：ABA 前三点击份额
+  source_order: [TERM_ABA_4W_AVG, CATEGORY_MEDIAN, NONE]   # NONE 时不拦截
+bid_line:                                        # 原投放竞价线，按租户 × 站点计算（信号层 S2-5）
+  formula: "GREATEST(tenant_bid_pctl(${lowbid_bid_line_pctl}), ${lowbid_existing_bid_min})"   # 不设上限
+  scope: [KEYWORD, TARGET]                       # 近 baseline_days 有曝光、当前在投；排除捡漏活动
+  fallback: ${lowbid_existing_bid_min}           # 在投对象少于 ${lowbid_bid_line_min_objs} 个时使用
+lowbid_bid: "LEAST(GREATEST(bid_line * ${lowbid_bid_ratio}, ${lowbid_bid_min}), ${lowbid_bid_max})"   # 捡漏竞价，CF_OPPT_02 使用
+severity: {metric: "avg_source_cpc - lowbid_bid"}
+outputs: [top3_click_share, concentration_src, bid_line, bid_line_src, lowbid_bid]

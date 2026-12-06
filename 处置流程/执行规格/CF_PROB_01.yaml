@@ -1,0 +1,62 @@
+# CF_PROB_01 核心词引流隔离
+# 业务说明：../业务说明/CF_PROB_01 核心词引流隔离.md
+# 公共约定：_common.yaml；参数默认值：广告策略引擎-处置层框架设计 §5.6
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+# 诊断的判定标准、统计周期见 ../../诊断/执行规格/；本文件只引用诊断编号
+
+flow_id: CF_PROB_01
+flow_type: COMBO
+version: 4
+irreversible_evidence: ${irreversible_min_evidence_days}   # 不可逆步骤需至少 30 天数据满足诊断条件（_common.yaml gates.IRREVERSIBLE_EVIDENCE）
+enabled_by_default: true
+scope: ASIN_TERM                                  # 子 ASIN × 词
+entry:
+  - {from_flow: [BF_TERM_01, BF_TRGT_01], when: "is_core_word"}
+  - {diagnosis: [AD_PERF_01, AD_PERF_02], object_types: [KEYWORD, SEARCH_TERM],
+     when: "is_core_word AND NOT has_isolate_campaign(asin, term)"}
+states:
+  S1:
+    actions:
+      - {action: BID_DOWN, target: source_targeting, size: "${isolate_s1_bid_down}"}
+    observe: {base_days: 7, metric: conversion}
+    skip_when: "orders_30d == 0"
+    transitions:
+      - {when: recovered, to: END_RECOVERED}
+      - {when: "improve_pct < ${improve_pct_threshold}", to: S2}
+  S2:
+    actions:
+      - {action: WITHDRAW, target: source_targeting}
+      - action: CREATE_CAMPAIGN_OR_REUSE
+        target: isolate_campaign                  # 每个子 ASIN 一个引流活动
+        role: ISOLATE
+        params:
+          match: "${isolate_match}"
+          bid: "source_bid * ${isolate_bid_ratio}"
+          budget: "${isolate_budget}"
+          bidding: FIXED
+          name: "SP_AI_表现差核心词引流_{asin}_{term}_{match}"
+    to: S3
+  S3:
+    actions:
+      - {action: NEGATE, target: source_ad_group, params: {level: AD_GROUP, match: EXACT}}
+    to: S4
+  S4:
+    protection: [no_shrink_flows, no_budget_down]
+    review_every_days: 14
+    transitions:
+      - {when: "isolate_term_has_traffic", to: END_SUCCESS}    # 不回迁原活动
+      - {when: "NOT isolate_term_has_traffic", to: S5}
+  S5:
+    actions:
+      - {action: BID_UP, target: isolate_targeting, size: 0.10, limits: {cap: source_bid}}
+    observe: {base_days: 5, metric: traffic}
+    repeat_until: "isolate_term_has_traffic OR current_bid >= source_bid"
+    transitions:
+      - {when: "isolate_term_has_traffic", to: END_SUCCESS}
+      - {when: "current_bid >= source_bid", to: END_NO_TRAFFIC}   # 提示人工
+end_states: [END_RECOVERED, END_SUCCESS, END_NO_TRAFFIC]
+on_end:
+  cooldown_days: ${flow_cooldown_days}
+evaluation:
+  metrics: [source_campaign_cvr, source_campaign_acos, isolate_term_clicks, isolate_term_orders]
+  conversion_steps: {S1: {compare: before_after, window: observe, attr_wait_days: "${attr_lag_days}"}}   # S1 观察期最近 attr_lag_days（2）天留作归因期，不参与评估；S5 看流量，不受归因影响

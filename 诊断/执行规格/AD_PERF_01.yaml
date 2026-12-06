@@ -1,0 +1,26 @@
+# AD_PERF_01 无效消耗
+# 业务说明：../业务说明/AD_PERF_01 无效消耗.md
+# 公共约定：_common.yaml；信号字段见 广告策略引擎-信号层工程实践方案 S5
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+
+diag_id: AD_PERF_01
+version: 9
+trend_adjust: false
+variants:
+  - object_types: [SEARCH_TERM, SEARCH_ASIN, KEYWORD, TARGET, AUTO_TARGET, PRODUCT_AD, CAMPAIGN, PLACEMENT]
+    require: "orders == 0 AND cost > waste_line"
+    conf: none                                   # 成本判断，不使用置信度
+waste_line:                                      # 无效花费线 = clamp(单价 × 对象类型系数, 下限, 上限)
+  formula: "LEAST(GREATEST(unit_price * coef[object_type], ${ad_perf_01_cost_floor}), ${ad_perf_01_cost_cap})"   # unit_price：商品售价，不用客单价
+  coef:                                          # ad_perf_01_cost_coef，系数与上下限均可按租户覆盖
+    SEARCH_TERM: 0.6
+    SEARCH_ASIN: 0.6
+    KEYWORD: 1.0
+    TARGET: 1.0
+    AUTO_TARGET: 1.0
+    PRODUCT_AD: 1.0
+    PLACEMENT: 1.0
+    CAMPAIGN: 2.0
+  unit_price_for_campaign: top_spend_child_asin  # 活动、广告位取所在活动花费最大的子 ASIN 的售价
+severity: {metric: "cost / waste_line"}          # 超出门槛的倍数
+outputs: []

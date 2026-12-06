@@ -1,0 +1,36 @@
+# BF_TRGT_04 投放对象冷启动提价
+# 业务说明：../业务说明/BF_TRGT_04 投放对象冷启动提价.md
+# 公共约定：_common.yaml；参数默认值：广告策略引擎-处置层框架设计 §5.6
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+# 诊断的判定标准、统计周期见 ../../诊断/执行规格/；本文件只引用诊断编号
+
+flow_id: BF_TRGT_04
+flow_type: BASIC
+version: 4
+trigger:
+  diagnosis: [AD_TRAF_01]                      # 判定标准见诊断层；使用 AD_TRAF_01 输出的 traffic_block
+  object_types: [KEYWORD, TARGET, AUTO_TARGET]
+preconditions:
+  - obj_enabled
+  - inv_status == SUFFICIENT
+  - budget_status == SUFFICIENT
+  - current_bid > ${lowbid_cpc_threshold}
+steps:
+  - step: S1
+    action: BID_UP
+    size: {value: "${cold_bid_up_step}", multiplier: expand}
+    limits: {cap: "${cold_bid_up_cap}"}
+    observe: {base_days: 1, metric: traffic}   # 看曝光和点击，不受归因延迟限制
+repeat:
+  step: S1
+  until: >-
+    NOT still_diagnosed OR current_bid >= ${cold_bid_up_cap}
+    OR (traffic_block == LOW_CTR AND step_count >= ${cold_ctr_probe_steps})   # 有曝光、点击少：只试探 1 次
+exceptions:
+  - {when: "campaign_role == LOWBID", then: {skip: true}}
+  - {when: "promote_asin_diagnosis CONTAINS PD_ATTR_01", then: {skip: true}}         # 商品点击率偏低：两种卡点都不提价，先优化 Listing
+on_end:
+  notify_human_when: "current_bid >= ${cold_bid_up_cap} OR traffic_block == LOW_CTR"
+  notify_fields: [avg_daily_impressions, ctr, traffic_block]
+evaluation:
+  per_step: {metrics: [impressions, clicks], compare: before_after, window: observe}

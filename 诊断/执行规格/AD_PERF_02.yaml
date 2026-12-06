@@ -1,0 +1,26 @@
+# AD_PERF_02 低效消耗
+# 业务说明：../业务说明/AD_PERF_02 低效消耗.md
+# 公共约定：_common.yaml；信号字段见 广告策略引擎-信号层工程实践方案 S5
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+
+diag_id: AD_PERF_02
+version: 11
+trend_adjust: true                               # 按 _common.yaml 的 trend 规则修正；终点与高 ACOS 线比较（p_end_bad）
+thresholds:                                      # 按对象类型 × 商品生命周期取系数，可按租户覆盖
+  cvr_low_th:   "cvr_base * coef.cvr_low[group][lifecycle]"        # 信号层字段 cvr_low_th
+  acos_high_th: "target_acos * coef.acos_high[group][lifecycle]"   # 信号层字段 acos_high_th；target_acos 未设定时为类目平均 ACOS
+  coef:
+    cvr_low:   {DEFAULT: {NEW: 0.8, MATURE: 0.6}, CAMPAIGN: {NEW: 0.7, MATURE: 0.5}}
+    acos_high: {DEFAULT: {NEW: 1.4, MATURE: 1.2}, CAMPAIGN: {NEW: 1.5, MATURE: 1.3}}
+variants:
+  - object_types: [SEARCH_TERM, SEARCH_ASIN, KEYWORD, TARGET, AUTO_TARGET, PRODUCT_AD]
+    require: "orders > 0"
+    conf: p_ad_perf_02                                   # P(CVR < min(cvr_low_th, cvr_bar_acos_high))
+  - object_types: [CAMPAIGN]
+    require: "orders > 0"
+    conf: p_ad_perf_02
+  - object_types: [PLACEMENT]
+    require: "orders > 0 AND P(placement_cvr < campaign_other_placements_cvr * ${placement_d2_ratio}) >= ${conf_floor_observe}"   # 同一统计周期内比较
+    conf: p_ad_perf_02
+severity: {metric: acos_gap_high, also: [excess_cost_high]}   # 相对高 ACOS 线；excess_cost_high = cost - acos_high_th * clicks * cvr_post * aov
+outputs: [acos_gap_high, excess_cost_high]

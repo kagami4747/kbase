@@ -1,0 +1,69 @@
+# 诊断层公共约定
+# 索引：../诊断目录索引.md
+
+exclusive_groups:        # 同一对象内互斥；组与组之间、组与多标签诊断之间可同时成立；冲突由处置层仲裁
+  PERFORMANCE: [AD_PERF_01, AD_PERF_02, AD_PERF_03, AD_PERF_04]   # 按定义互斥，顺序只作兜底；ACOS 在正常带的对象不输出投产诊断
+  TRAFFIC:     [AD_TRAF_01, AD_TRAF_02]                           # AD_TRAF_01 开广 ≤ 30 天、AD_TRAF_02 开广 ≥ 35 天，按定义互斥
+multi_label:             # 不属于任何互斥组，多标签输出（归入某个类别不等于进入该类别的互斥组，如 AD_TRAF_03）
+  - PD_ATTR_01
+  - PD_CONV_01
+  - PD_INVT_01
+  - PD_ORGN_01
+  - AD_TRAF_03
+  - AD_TRAF_04           # 判定标准待设计，暂无执行规格
+  - AD_STRU_04
+deferred: [PD_SELL_01, PD_REPU_01, PD_REPU_02, PD_INVT_02, PD_PROF_01, AD_TRAF_05, AD_STRU_01, AD_STRU_02, AD_STRU_03, AD_STRU_05]   # 暂缓，暂不参与输出；PD_SELL_01 在闸门、归因的设计上按已有能力引用
+conf_floor: ${conf_floor_observe}        # 0.6，与目标无关，不得低于 0.5（保证 AD_PERF_02 / AD_PERF_04 / AD_PERF_03 互斥）；低于此值不输出诊断（AD_PERF_01 为成本判断，不使用置信度）
+window:                                  # 自适应统计周期
+  sequence: [7, 14, 30, 60, 90]          # 依次尝试，取第一个满足判定标准（含置信度）的周期
+  max_days: ${max_window_days}           # 默认 90，租户可调小
+  end_offset_days: ${attr_lag_days}      # 每个周期都扣除归因延迟
+  truncate_on_change:                    # 周期起点不早于对象最近一次实质性变更
+    - BID_CHANGE                         # 竞价变化幅度 ≥ ${material_bid_change}
+    - STATUS_CHANGE
+    - PLACEMENT_BID_CHANGE
+  exclude_scenario_days: ${exclude_scenario_days}   # 是否剔除大促等场景期间的数据
+  weeks_sequence: [4, 8, 13]             # 以周为单位判断的诊断（AD_TRAF_03）与趋势判断使用
+  # 没有固定周期：所有诊断都按自适应规则取周期；AD_TRAF_01 从开广或最近一次调价开始计算
+long_evidence:                           # 供处置层判断不可逆动作（暂停、否定）
+  min_days: ${irreversible_min_evidence_days}   # 30：证据周期至少 30 天
+  windows: [30, 60, 90]                  # 在不少于 30 天的周期中取最短的满足判定标准的周期
+  truncate_on_change: EXCLUDE_ACTIVE_INSTANCE    # 只截断到本流程实例之外的实质性变更；本实例自己的调价不截断
+  outputs: [long_conf, long_window, long_available_days]
+baseline:                                # 类目 × 生命周期基线，见信号层 S2
+  cvr: cvr_base
+  acos: acos_base
+  cpc: cpc_base
+  ctr_auto: ctr_base_auto                # 自动广告口径基线（只含 ref_auto_groups 定向组），PD_ATTR_01、PD_CONV_01 使用
+  cvr_auto: cvr_base_auto
+ref_auto_groups: ${ref_auto_groups}      # 商品层诊断可比口径统计的自动广告定向组，默认 [CLOSE_MATCH, LOOSE_MATCH]（紧密匹配、宽泛匹配）；SUBSTITUTES、COMPLEMENTS 不计入
+target_acos: goal.target_acos_eff        # 目标进入诊断的唯一入口（信号层 S2-4）
+trend:                                   # 趋势判断（诊断目录索引"趋势判断"）
+  apply_to: [AD_PERF_02, AD_PERF_04, AD_PERF_03]
+  metric: ACOS_ATTAINMENT                # 每周 实际订单 ÷ (花费 / (目标ACOS × 客单价))；目标 ACOS 固定取当前值
+  explain_metric: CVR_ATTAINMENT         # 每周 实际订单 ÷ (点击 × 转化率阈值)；只在检出趋势的对象上计算
+  aggregation: WEEK                      # 从统计截止日往前每 7 天一周，只用完整的周
+  method: WEIGHTED_POISSON_SLOPE         # 加权泊松回归斜率检验（得分检验）
+  dispersion_correction: true            # 按 Pearson 卡方 / 自由度校正，系数不小于 1
+  weeks_sequence: [4, 8, 13]             # 依次检验，取第一个检出趋势的周数
+  min_weeks: 4
+  z_threshold: ${trend_z_threshold}      # 2.5
+  endpoint_conf: ${trend_endpoint_conf}  # 0.8：趋势线终点"仍明显有问题 / 仍明显优质"的把握
+  truncate_on_change: true               # 检验范围不早于最近一次实质性变更
+  optional_confirm: WEEKLY_MANN_KENDALL  # 可选：要求周度 Mann-Kendall 方向一致
+  adjust:                                # 对诊断结果的修正
+    SHRINK:                              # AD_PERF_02、AD_PERF_03
+      improving_still_bad:  {keep: true,  label: IMPROVING}    # 好转中：处置本次不推进
+      improving_not_bad:    {keep: false, label: RECOVERING}   # 恢复中：不输出诊断
+      worsening:            {keep: true,  label: WORSENING}    # 恶化：优先级提高
+    EXPAND:                              # AD_PERF_04
+      worsening_still_good: {keep: true,  label: WEAKENING}    # 转弱：暂停加码
+      worsening_not_good:   {keep: false, label: WEAKENING}    # 不输出 AD_PERF_04
+      improving:            {keep: true}
+  no_trigger: true                       # 趋势不单独触发诊断（只适用于 apply_to 中的诊断；AD_TRAF_02 的趋势下降形态是判定本身，不受此限）
+promote_asin_dimension: ${promote_asin_dimension}   # 推广 ASIN 维度：CHILD（子 ASIN，如 POD、标品）/ PARENT（父 ASIN，如服装）；取自租户标签，默认 CHILD，可按店铺覆盖
+object_grains:                           # 统计粒度
+  SEARCH_TERM: AD_GROUP                  # 搜索词默认按广告组统计
+  PRODUCT_AD: AD_GROUP_ASIN               # 推广品：广告组 × 推广的 ASIN / SKU
+  SEARCH_TERM_BY_ASIN: PROMOTE_ASIN      # 按推广 ASIN 汇总的搜索词（AD_PERF_04、AD_TRAF_03 使用）；PROMOTE_ASIN = promote_asin_dimension 对应的子 / 父 ASIN
+  SEARCH_ASIN_BY_ASIN: PROMOTE_ASIN

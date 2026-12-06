@@ -1,0 +1,30 @@
+# BF_TERM_01 搜索词与搜索品否定
+# 业务说明：../业务说明/BF_TERM_01 搜索词与搜索品否定.md
+# 公共约定：_common.yaml；参数默认值：广告策略引擎-处置层框架设计 §5.6
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+# 诊断的判定标准、统计周期见 ../../诊断/执行规格/；本文件只引用诊断编号
+
+flow_id: BF_TERM_01
+flow_type: BASIC
+version: 4
+irreversible_evidence: ${irreversible_min_evidence_days}   # 不可逆步骤需至少 30 天数据满足诊断条件（_common.yaml gates.IRREVERSIBLE_EVIDENCE）
+trigger:
+  diagnosis: [AD_PERF_01, AD_PERF_02]
+  object_types: [SEARCH_TERM, SEARCH_ASIN]
+preconditions:
+  - obj_enabled
+  - source_match_type IN [BROAD, PHRASE, EXPANDED]     # 来源为精准匹配的不处理
+steps:
+  - step: S1
+    action: NEGATE
+    params: {level: AD_GROUP, match: EXACT}
+    terminal: true
+exceptions:
+  - {when: "is_core_word AND NOT has_isolate_campaign(asin, term)", then: {handover: CF_PROB_01}}
+  - {when: "is_brand_word OR is_seasonal_word", then: {skip: true}}
+  - {when: "order_share >= ${order_share_protect}", then: {skip: true}}
+  - {when: "campaign_role == ISOLATE", then: {skip: true}}
+evaluation:
+  metrics: [ad_group_acos, ad_group_cvr, asin_orders]
+  compare: before_after
+  window: {before_days: 7, after_days: 7, attr_wait_days: 7}   # 否定前 7 天 vs 否定后第 1–7 天；动作后第 14 天（7+7）取数，留足归因期

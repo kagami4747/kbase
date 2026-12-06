@@ -1,0 +1,35 @@
+# BF_PLMT_01 广告位降溢价
+# 业务说明：../业务说明/BF_PLMT_01 广告位降溢价.md
+# 公共约定：_common.yaml；参数默认值：广告策略引擎-处置层框架设计 §5.6
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+# 诊断的判定标准、统计周期见 ../../诊断/执行规格/；本文件只引用诊断编号
+
+flow_id: BF_PLMT_01
+flow_type: BASIC
+version: 4
+trigger:
+  diagnosis: [AD_PERF_01, AD_PERF_02]
+  object_types: [PLACEMENT]                   # 与活动其余广告位比较
+preconditions:
+  - obj_enabled
+  - current_placement_bid > 0
+by_diagnosis:                                 # AD_PERF_01：一步降到 0% 后结束
+  AD_PERF_01:
+    steps:
+      - step: S0
+        action: PLACEMENT_DOWN
+        size: {set_to: 0}
+        terminal: true
+exceptions:
+  - {when: "parent_campaign_diagnosis == AD_PERF_01", then: {skip: true}}   # 仲裁 A10：活动级处理优先
+steps:                                        # AD_PERF_02：每次降 ${placement_step}，直到 0%
+  - step: S1
+    action: PLACEMENT_DOWN
+    size: {points: "${placement_step}", multiplier: shrink}
+    limits: {floor: 0}
+    observe: {base_days: 14, metric: conversion}
+repeat:
+  step: S1
+  until: "NOT still_diagnosed OR current_placement_bid <= 0"
+evaluation:
+  per_step: {metrics: [placement_spend_share, campaign_acos], compare: before_after, window: observe, attr_wait_days: "${attr_lag_days}"}   # 观察期最近 attr_lag_days（2）天留作归因期，不参与评估

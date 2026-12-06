@@ -1,0 +1,38 @@
+# BF_CAMP_03 活动库存保护
+# 业务说明：../业务说明/BF_CAMP_03 活动库存保护.md
+# 公共约定：_common.yaml；参数默认值：广告策略引擎-处置层框架设计 §5.6
+# 修改规则：先改业务说明，再同步本文件，两边 version 保持一致
+# 诊断的判定标准、统计周期见 ../../诊断/执行规格/；本文件只引用诊断编号
+
+flow_id: BF_CAMP_03
+flow_type: BASIC
+version: 2
+trigger:
+  diagnosis: [PD_INVT_01]
+  object_types: [CAMPAIGN]                    # 按活动花费最大的子 ASIN 判断库存
+preconditions:
+  - obj_enabled
+  - NOT budget_schedule_enabled
+entry:
+  by_severity: {NORMAL: S1, SEVERE: S2}
+steps:
+  - step: S1
+    action: BUDGET_DOWN
+    size: {ratio_of_original: "${inv_normal_budget_ratio}"}   # 降为原预算的 50%
+    record_original: true
+    skip_when: "current_budget <= ${budget_min_for_change}"
+    advance_if: "severity == SEVERE"
+  - step: S2
+    action: BUDGET_DOWN
+    size: {set_to: "${inv_severe_budget_value}"}               # 降至 1
+    record_original: true                                      # 若已在 S1 记录，保留 S1 之前的原值
+withdraw:
+  when: "inv_status == SUFFICIENT"
+  action: BUDGET_RESTORE
+  restore_to:
+    if_last_step_S1: ledger.original_budget
+    if_last_step_S2: max_budget_30d
+  block_budget_up_days: ${inv_restore_block_days}
+  then: {end: true}
+evaluation:
+  metrics: [stockout_days, budget_restore_lag_days]

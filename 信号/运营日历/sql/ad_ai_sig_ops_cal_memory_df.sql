@@ -54,7 +54,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_memory_df_last_act as
         select tenant_id, profile_id, obj_type, obj_id, obj_key
               ,campaign_id, ad_group_id, action_id, action_type, action_direction, action_source
               ,action_date_site, action_time_site, before_value, after_value
-        from ad_ai_sig_ops_cal_action_ds
+        from fenghuo_db.ad_ai_sig_ops_cal_action_ds
         where ds >= to_char(dateadd(to_date('${bizdate}','yyyymmdd'), -90, 'dd'), 'yyyymmdd')
           and ds <= '${bizdate}'
           and is_revoke = 0
@@ -171,7 +171,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_memory_df_last_pause as
         select tenant_id, profile_id
               ,concat_ws('|', tenant_id, profile_id, 'CAMPAIGN', campaign_id) as obj_key
               ,campaign_id, ad_group_id, action_id, action_date_site
-        from ad_ai_sig_ops_cal_action_ds
+        from fenghuo_db.ad_ai_sig_ops_cal_action_ds
         where ds >= to_char(dateadd(to_date('${bizdate}','yyyymmdd'), -90, 'dd'), 'yyyymmdd')
           and ds <= '${bizdate}'
           and action_type = 'PAUSE'

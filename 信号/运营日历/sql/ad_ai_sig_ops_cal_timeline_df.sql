@@ -159,7 +159,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_timeline_df_act_day as
           ,coalesce(nullif(action_date_site,''), action_date_bj) as stat_date
           ,cast(count(*) as int) as action_cnt
           ,concat_ws(',', collect_list(action_type)) as action_types
-    from ad_ai_sig_ops_cal_action_ds
+    from fenghuo_db.ad_ai_sig_ops_cal_action_ds
     where ds >= to_char(dateadd(to_date('${bizdate}','yyyymmdd'), -90, 'dd'), 'yyyymmdd')
       and ds <= '${bizdate}'
       and is_revoke = 0
@@ -175,7 +175,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_timeline_df_act_last as
     from (
         select tenant_id, profile_id, obj_key
               ,action_type, action_date_site, action_time_site
-        from ad_ai_sig_ops_cal_action_ds
+        from fenghuo_db.ad_ai_sig_ops_cal_action_ds
         where ds >= to_char(dateadd(to_date('${bizdate}','yyyymmdd'), -90, 'dd'), 'yyyymmdd')
           and ds <= '${bizdate}'
           and is_revoke = 0

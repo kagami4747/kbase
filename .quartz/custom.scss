@@ -17,19 +17,21 @@ body {
 }
 @media (min-width: 1201px) {
   .page > #quartz-body {
-    grid-template-columns: 250px minmax(0, 1fr) 270px;
+    grid-template-columns: 270px minmax(0, 1fr) 280px;
     column-gap: 1rem;
     padding: 0 0.75rem;
   }
 }
 @media (min-width: 801px) and (max-width: 1200px) {
   .page > #quartz-body {
-    grid-template-columns: 250px minmax(0, 1fr);
+    grid-template-columns: 270px minmax(0, 1fr);
   }
 }
-.page > #quartz-body .center > .page-header,
-.page > #quartz-body .center > article {
-  max-width: 780px;
+// 宽度限制放在 .center 上，文章页与文件夹页完全一致
+.page > #quartz-body .center {
+  width: 100%;
+  min-width: 0;
+  max-width: 1080px;
   margin-left: auto;
   margin-right: auto;
 }
@@ -157,4 +159,80 @@ article pre code {
   border: none;
   border-radius: 10px;
   background: color-mix(in srgb, var(--lightgray) 40%, transparent);
+}
+
+// ── 8) 不加粗：全站链接默认 600，统一改回常规字重 ────────────────
+a,
+.explorer a,
+.explorer button span,
+.breadcrumb-container a,
+.toc a,
+.backlinks a,
+.page-title,
+.page-title a {
+  font-weight: 400;
+}
+.explorer-content,
+.toc > button,
+.backlinks > h3,
+.graph > h3 {
+  font-weight: 500;
+}
+.page-title {
+  font-size: 1.1rem;
+}
+
+// ── 9) 隐藏文章页头里的标题 / 日期 / 阅读时间 ───────────────────
+.content-meta {
+  display: none;
+}
+// 仅当正文第一个元素就是 H1 时才隐藏页头标题（避免重复）；正文没有 H1 的笔记保留页头标题
+.center:has(> .popover-hint > article > h1:first-child) .article-title,
+.center:has(> article > h1:first-child) .article-title {
+  display: none;
+}
+
+// ── 10) 侧栏不换行：超长用省略号 ─────────────────────────────────
+.explorer ul li > a,
+.explorer .folder-title,
+.explorer .folder-title span,
+.toc a,
+.backlinks a {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.explorer ul li > a,
+.toc a,
+.backlinks a {
+  display: block;
+  max-width: 100%;
+}
+.explorer .folder-container,
+.explorer .folder-container > div {
+  min-width: 0;
+  max-width: 100%;
+}
+.explorer .folder-outer > ul {
+  padding-left: 0.5rem;
+}
+
+// 文件夹名等仍被默认样式加粗的地方，提高优先级覆盖
+.explorer .folder-container div > button span,
+.explorer .folder-container div > a,
+.explorer .folder-title,
+.explorer li > a {
+  font-weight: 400 !important;
+}
+.page-listing .meta {
+  white-space: nowrap;
+}
+.page-listing h3 {
+  font-weight: 500;
+}
+
+// 文件夹列表里的条目链接保持常规字重（只保留颜色区分）
+.page-listing h3 a,
+.page-listing .desc a {
+  font-weight: 400;
 }

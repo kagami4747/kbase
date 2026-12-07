@@ -146,10 +146,11 @@ article pre code {
   background-color: color-mix(in srgb, var(--lightgray) 55%, transparent);
   border-radius: 8px;
 }
+// 层级竖线：每一层缩进一条淡竖线，便于区分同级
 .explorer .folder-outer > ul {
-  border-left: none;
-  padding-left: 0.6rem;
-  margin-left: 0.2rem;
+  border-left: 1px solid var(--lightgray);
+  padding-left: 0.55rem;
+  margin-left: 0.62rem;
 }
 .explorer ul li > a,
 .explorer .folder-title {
@@ -420,4 +421,49 @@ article th:last-child { border-radius: 0 8px 8px 0; }
   text-decoration: none;
   color: var(--darkgray);
   &:hover { color: var(--secondary); }
+}
+
+// ── 文件树：箭头与文字垂直对齐、行高一致 ─────────────────────────
+.explorer .folder-container {
+  align-items: center;
+  min-height: 1.6rem;
+}
+.explorer .folder-container > svg,
+.explorer .folder-icon {
+  width: 0.95rem;
+  height: 0.95rem;
+  flex: 0 0 0.95rem;
+  margin-right: 0.45rem;
+  margin-top: 0;
+  vertical-align: middle;
+  color: var(--gray);
+}
+.explorer .folder-container > div,
+.explorer .folder-container div > a,
+.explorer .folder-container div > button {
+  display: flex;
+  align-items: center;
+  line-height: 1.6rem;
+}
+.explorer .folder-container div > button span,
+.explorer ul li > a {
+  line-height: 1.6rem;
+  font-size: 0.95rem;
+}
+.explorer ul li > a {
+  padding-left: 1.4rem;   // 与文件夹名对齐：箭头宽度 + 间距
+}
+
+// ── 侧栏区块标题（探索 / 关系图谱 / 目录）：拉开上下间距 ──────────
+.explorer > button,
+.graph > h3,
+.toc > button,
+.backlinks > h3 {
+  margin: 0.35rem 0 0.6rem;
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+  line-height: 1.8rem;
+}
+.explorer-content {
+  margin-top: 0.35rem;
 }

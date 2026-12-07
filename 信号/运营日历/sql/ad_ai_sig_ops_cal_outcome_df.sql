@@ -26,6 +26,23 @@
 --   详见《运营日历_事件日历优化方案.md》第 10.1 节。
 -- ============================================================================
 
+-- 步骤索引（按执行顺序，便于人工审核时逐段定位）:
+--   1. win       评估窗口常量 7/14/28 天
+--   2. act       取近 45 天待评估动作，并对齐到“动作日”
+--   3. perf_obj  对象级日表现（TARGET 层 + CAMPAIGN 层），供前后窗口取数
+--   4. pre       动作前窗口汇总（不含动作当天）
+--   5. post      动作后窗口汇总（不含动作当天）
+--   6. base_daily 全店日汇总（租户级，只取 CAMPAIGN 层避免与 TARGET 重复计）
+--   7. base      全店同期基线的前后汇总（对照用）
+--   8. 结果写入  计算比率、lift、verdict 并写当天分区
+--
+-- 补充说明（上半部分“说明”未覆盖的两条）:
+--   5) 除 is_revoke=0、action_type<>'OTHER' 外，还排除 is_rhythm=1 的动作：
+--      节律摆动是“每日调回基准值”的重复动作（见 action_ds 同名字段），
+--      它不是一次独立判断，纳入会把同一套节奏重复计成多次效果。
+--   6) 未引用 event_df，大促周的动作照常评估，见上方“已知问题”。
+-- ============================================================================
+
 create table if not exists ad_ai_sig_ops_cal_outcome_df
 (
  action_id          string comment '动作ID，关联 ad_ai_sig_ops_cal_action_ds'
@@ -68,11 +85,34 @@ partitioned by (ds string comment '快照日期')
 lifecycle 730
 ;
 
+-- ---------------------------------------------------------------------------
+-- 1. win：评估窗口常量
+--    作用：把 7/14/28 三个窗口展开成 3 行，后续与动作 cross join 得到
+--          “每个动作 × 每个窗口”的评估行。
+--    口径：窗口天数同时用于 pre 与 post，两侧等长，便于比较前后变化。
+-- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_win;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_win as
     select 7 as win_days union all select 14 union all select 28
 ;
 
+-- ---------------------------------------------------------------------------
+-- 2. act：待评估动作清单
+--    作用：从动作表取近 45 天动作，只保留可评估的，并算出“动作日” ad。
+--    取数范围：action_ds 的 ds 在 [bizdate-45, bizdate]。
+--              取 45 天是因为最长窗口 28 天，动作后还要留出完整观察期，
+--              再短会让近期的动作没有 post 数据。
+--    过滤条件：
+--      is_revoke = 0        还原类动作不是新判断（改回上一次的值），不评估
+--      is_rhythm = 0        节律摆动（每日固定调回基准值）同理，不评估
+--      action_type <> 'OTHER'  未映射的动作没有判定规则，无法评估
+--      action_date 非空     没有日期就无法定位前后窗口
+--    动作日 ad：优先取站点当地日期，为空时回退北京日期。
+--    对象键 perf_key：即 action_ds 的 obj_key，格式 tenant|profile|obj_type|obj_id，
+--                     与第 3 步 perf_obj 产出的键格式一致，第 4/5 步按它关联。
+--    perf_level：直接取动作表的 obj_type（TARGET/CAMPAIGN），
+--                决定该动作的效果从哪一层取数。
+-- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_act;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_act as
     select a.action_id
@@ -97,6 +137,20 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_act as
       and coalesce(nullif(a.action_date_site,''), a.action_date_bj) is not null
 ;
 
+-- ---------------------------------------------------------------------------
+-- 3. perf_obj：对象级日表现
+--    作用：把两种粒度的日表现统一成同一套列，供第 4/5 步按对象键取数。
+--    两段 union all：
+--      TARGET   层取 adv_eva_amzn_target_df，键 tenant|profile|TARGET|target_id
+--               —— 用于调价、暂停/开启投放词(品)等对象级动作
+--      CAMPAIGN 层取 adv_eva_amzn_sku_df，键 tenant|profile|CAMPAIGN|campaign_id
+--               —— 用于预算、建活动、否词等活动级动作
+--    取数范围：ds=当天分区，report_date 近 180 天。
+--              180 天是为了让早期动作也有前后窗口，同时控制扫描量。
+--    注意：同一 (租户, 站点, 对象) 每天只出一行（已 group by 到天），
+--          所以第 4/5 步的区间 join 不会因重复行把指标放大。
+--    obj_key 里带 perf_level，TARGET 与 CAMPAIGN 的 ID 即使字符串相同也不会串。
+-- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_perf_obj;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_perf_obj as
     select tenant_id, profile_id
@@ -130,6 +184,16 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_perf_obj as
     group by tenant_id, profile_id, campaign_id, to_date(to_char(report_date,'yyyy-mm-dd'), 'yyyy-mm-dd')
 ;
 
+-- ---------------------------------------------------------------------------
+-- 4. pre：动作前窗口汇总
+--    作用：每个动作在每个窗口下，汇总对象自身在动作前的曝光/点击/花费/订单/销售额。
+--    窗口：[ad - win_days, ad - 1]，即动作前一天往前数 win_days 天，**不含动作当天**。
+--    关联：动作 × 窗口 cross join 后，按 (租户, 站点, 对象键) 等值 + 日期区间取值。
+--          这里的区间条件是 join 条件的一部分，MaxCompute 允许，
+--          但整段依赖 perf_obj 已按天聚合，成本才可控。
+--    注意：对象在窗口内没有表现时不会出行（不是 0），
+--          这种情况在第 8 步会被判为 INCONCLUSIVE，而不是当成“前后都是 0”。
+-- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_pre;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_pre as
     select a.action_id, w.win_days
@@ -149,6 +213,15 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_pre as
     group by a.action_id, w.win_days
 ;
 
+-- ---------------------------------------------------------------------------
+-- 5. post：动作后窗口汇总
+--    作用与第 4 步对称，窗口为 [ad + 1, ad + win_days]，同样**不含动作当天**。
+--    为什么前后都不含动作当天：动作当天往往是半程生效（例如上午改价），
+--          把它计入哪一侧都会污染该侧，所以两侧都排除。
+--    注意：动作发生在近期、观察期还没走完时，post 只汇总到有数据的那天为止，
+--          数据不会被补 0，但 post 的实际天数会短于 win_days。
+--          这种行仍会参与判定，审核时需结合 action_date_site 与 evaluated_at 判断观察期是否走完。
+-- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_post;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_post as
     select a.action_id, w.win_days
@@ -168,6 +241,15 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_post as
     group by a.action_id, w.win_days
 ;
 
+-- ---------------------------------------------------------------------------
+-- 6. base_daily：全店日汇总（对照基线）
+--    作用：按 (租户, 日期) 汇总全店花费与订单，作为“同期大盘”。
+--    为什么只取 perf_level='CAMPAIGN'：perf_obj 里 TARGET 行是活动内投放词的表现，
+--          与 CAMPAIGN 行是同一批花费的不同切分，两层相加会重复计数。
+--          只取 CAMPAIGN 层即“全店一次”。
+--    注意：这里不区分站点 profile，基线的口径是“同租户全店”，
+--          不是“同租户同站点”，与设计文档 3.4 的 v1 口径一致。
+-- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_base_daily;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_base_daily as
     select tenant_id, d, sum(cost) as cost, sum(ord) as ord
@@ -176,6 +258,17 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_base_daily as
     group by tenant_id, d
 ;
 
+-- ---------------------------------------------------------------------------
+-- 7. base：全店同期基线的前后汇总
+--    作用：每个动作在每个窗口下，汇总全店在动作前后两段的花费与订单。
+--    ⚠ 口径差异（已知，未修）：本步 post 用 b.d >= a.ad，**包含动作当天**；
+--          而第 5 步对象 post 用 ad+1 起，不含动作当天。
+--          即基线窗口比对象窗口多 1 天（win=7 时是 8 天对 7 天）。
+--          影响：base_*_pct 与 delta_*_pct 不是严格同窗口，lift 会有小幅偏差。
+--          未现在改的原因：改动会平移所有 lift 与 verdict 的取值，需要和 S7 校准一起做。
+--          若后续修正，改 b.d > a.ad 即可与第 5 步对齐。
+--    窗口上界：两端都到 ad + win_days，即 [ad - win, ad + win]。
+-- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_base;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_base as
     select a.action_id, w.win_days
@@ -192,6 +285,41 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_base as
     group by a.action_id, w.win_days
 ;
 
+-- ---------------------------------------------------------------------------
+-- 8. 结果写入：计算比率、lift、verdict
+--    输入：动作 × 窗口（第 2、1 步）左关联 pre / post / base（第 4/5/7 步）。
+--          用 left join 是刻意的：没有对象的行也要保留，判 INCONCLUSIVE，
+--          否则“动作后完全没数据”会被静默丢掉，而这恰恰是最需要看的情况。
+--
+--    8.1 比率列
+--      pre_acos / post_acos     花费 / 广告销售额；销售额为 0 时留空
+--      delta_*_pct              对象自身前后变化率；pre 为 0 时留空（不做除零、不补 0）
+--
+--    8.2 对照列（base_* / lift_*）
+--      base_cost_pct / base_orders_pct  全店同期变化率，即“大盘涨跌”
+--      lift_orders_pct = 对象订单变化率 - 全店订单变化率
+--      lift_cost_pct   = 对象花费变化率 - 全店花费变化率
+--      说明：扣掉大盘是为了不让促销季/整体流量波动被算成动作效果；
+--            这是 v1 的粗对照，不是 1:1 同状态匹配（设计文档 3.4 口径限制 1）。
+--
+--    8.3 verdict 判定顺序（自上而下，命中即停，顺序不可随意调换）
+--      ① 动作前或动作后完全没有表现数据            → INCONCLUSIVE
+--      ② 前后曝光都 < 100                          → INCONCLUSIVE（样本太小，不下结论）
+--      ③ 加价/加预算/加投放/调位 类
+--           订单变多 且 有销售额 且 ACOS 上浮 ≤ 10% → EFFECTIVE
+--      ④ 降价类，ACOS 下降 ≥ 5%                    → EFFECTIVE
+--      ⑤ 暂停类，花费下降 ≥ 5% 且 订单下降 < 10%   → EFFECTIVE
+--      ⑥ 暂停类，订单下降 ≥ 30%                    → HARMED
+--      ⑦ 降价类，订单下降 ≥ 30%                    → HARMED
+--      ⑧ 其余                                      → INEFFECTIVE
+--      注意：③④⑤ 是“变好”，⑥⑦ 是“变坏”，但 ④ 的降价类没有对应的 EFFECTIVE 覆盖
+--            “订单也涨”的情况——订单涨且 ACOS 降会先命中 ④，符合预期。
+--            ③ 的阈值 10%、④ 的 5%、⑥⑦ 的 30% 都是 v1 设计值，未经回测，
+--            需按租户用 S7 校准（设计文档待确认第 5 条）。
+--
+--    8.4 evaluated_at
+--      写分区日期 bizdate，不是动作的实际评估时间。
+-- ---------------------------------------------------------------------------
 insert overwrite table ad_ai_sig_ops_cal_outcome_df partition (ds = '${bizdate}')
 select
     a.action_id

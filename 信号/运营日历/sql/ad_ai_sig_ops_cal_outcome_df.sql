@@ -6,14 +6,16 @@
 -- 上游  : fenghuo_db.ad_ai_sig_ops_cal_action_ds（近 45 天分区）
 --         fenghuo_db.adv_eva_amzn_target_df（投放对象效果，快照）
 --         fenghuo_db.adv_eva_amzn_sku_df（活动效果 + 全店同期基准，快照）
---         fenghuo_db.ad_ai_cdm_dwd_sp_adgroup_adproduct_searchterm_ds（SP 搜索词日表现，仅 ADD_NEGATIVE 用）
+--         fenghuo_db.ad_ai_cdm_dwd_sp_adgroup_adproduct_searchterm_ds（SP 搜索词日表现，仅 ADD_NEGATIVE 算“被否词占比”用）
 -- 下游  : ad_ai_sig_ops_cal_memory_df / 信号层 S7 校准 / 知识库策略优化
 -- 临时表: temp_ad_ai_sig_ops_cal_outcome_df_xxx，每次先 drop 再 create（按天调度，前一天的临时表被当天任务自动清理）；
 --         同名临时表不分区，并行回填多个 bizdate 会互相覆盖，回填请串行
 -- 说明  : 1) 对象效果配对：obj_type=TARGET（调价、暂停/开启投放词(品)）走 target 表，
---            ADD_NEGATIVE（否词(广告组)/否词(广告活动)/否品）走搜索词表，对象为“范围(广告组或活动)×词”，
---            perf_level=SEARCH_TERM；其余 CAMPAIGN/AD_GROUP 类走活动汇总；
---            对象侧无数据时该动作无 pre/post 行（ADD_NEGATIVE 例外：观察期走完后 post 无数据补 0，见第 5 步）；
+--            ADD_NEGATIVE（否词(广告组)/否词(广告活动)/否品）看“词所在的范围”：否词(广告活动) 取活动、
+--            否词(广告组)/否品 取广告组，比较范围自身的前后变化（perf_level=AD_GROUP/CAMPAIGN）。
+--            不能看词本身：否定后该词没有流量，前后无法比较。词只用来算“被否词占范围点击的比例”，
+--            占比太小说明范围的变化不是它带来的，判 INCONCLUSIVE；
+--            其余 CAMPAIGN/AD_GROUP 类动作走活动汇总；对象侧无数据时该动作无 pre/post 行；
 --         2) 对照基准为“同租户同期全店变化”（base_*），不是 1:1 同状态匹配；
 --            lift = 对象变化 - 全店同期变化，用于初步剔除大盘波动，正式 DiD 放在 v2；
 --         3) 判定阈值是 v1 设计值，未经回测，需按租户用 S7 校准后再收紧；
@@ -32,12 +34,21 @@
 -- 步骤索引（按执行顺序，便于人工审核时逐段定位）:
 --   1. win       评估窗口常量 7/14/28 天
 --   2. act       取近 45 天待评估动作，并对齐到“动作日”
---   3. perf_obj  对象级日表现（TARGET 层 + CAMPAIGN 层），供前后窗口取数
+--   3. perf_obj  对象级日表现（TARGET/CAMPAIGN/AD_GROUP 层 + 被否搜索词），供前后窗口取数
 --   4. pre       动作前窗口汇总（不含动作当天）
---   5. post      动作后窗口汇总（不含动作当天）；5b 为 ADD_NEGATIVE 在观察期走完后 post 无数据补 0
+--   5. post      动作后窗口汇总（不含动作当天）
 --   6. base_daily 全店日汇总（租户级，只取 CAMPAIGN 层避免与 TARGET 重复计）
 --   7. base      全店同期基线的前后汇总（对照用）
+--   7b. neg_share 否词动作：同范围同一天被否的词，在动作前窗口占范围的点击/花费/订单
+--   7c. data_cut  各租户活动表现最新日期（否词动作判“观察期走完”用）
 --   8. 结果写入  计算比率、lift、verdict 并写当天分区
+--
+-- 表结构变更（2026-12-07）：末尾新增 neg_click_share / neg_cost / neg_orders 三列。
+--   表已存在时 create table if not exists 不会改结构，先执行：
+--   alter table ad_ai_sig_ops_cal_outcome_df add columns (
+--     neg_click_share double comment '否词类：被否词动作前点击占范围点击的比例'
+--    ,neg_cost double comment '否词类：被否词动作前花费'
+--    ,neg_orders bigint comment '否词类：被否词动作前订单');
 --
 -- 补充说明（上半部分“说明”未覆盖的两条）:
 --   5) 除 is_revoke=0、action_type<>'OTHER' 外，还排除 is_rhythm=1 的动作：
@@ -59,7 +70,7 @@ create table if not exists ad_ai_sig_ops_cal_outcome_df
 ,action_source      string comment '执行来源'
 ,action_date_site   string comment '动作日期（站点当地）'
 ,win_days           int    comment '评估窗口天数 7/14/28'
-,perf_level         string comment '效果取数层级 TARGET/CAMPAIGN/SEARCH_TERM（ADD_NEGATIVE 为搜索词级）'
+,perf_level         string comment '效果取数层级 TARGET/CAMPAIGN/AD_GROUP（ADD_NEGATIVE 取词所在范围：广告组或活动）'
 ,pre_impr           bigint comment '动作前曝光'
 ,pre_clicks         bigint comment '动作前点击'
 ,pre_cost           double comment '动作前花费'
@@ -82,6 +93,9 @@ create table if not exists ad_ai_sig_ops_cal_outcome_df
 ,lift_cost_pct      double comment '花费相对大盘增量'
 ,verdict            string comment '评估结论 EFFECTIVE/INEFFECTIVE/HARMED/INCONCLUSIVE'
 ,evaluated_at       string comment '评估日期'
+,neg_click_share    double comment '否词类：同范围同一天被否的词，动作前窗口点击占范围点击的比例；非否词类为空'
+,neg_cost           double comment '否词类：被否词动作前窗口花费'
+,neg_orders         bigint comment '否词类：被否词动作前窗口订单'
 )
 comment '动作效果评估表（运营日历-效果配对）'
 partitioned by (ds string comment '快照日期')
@@ -114,12 +128,13 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_win as
 --    对象键 perf_key：即 action_ds 的 obj_key，格式 tenant|profile|obj_type|obj_id，
 --                     与第 3 步 perf_obj 产出的键格式一致，第 4/5 步按它关联。
 --    perf_level：取动作表的 obj_type（TARGET/CAMPAIGN），决定该动作的效果从哪一层取数。
---                ADD_NEGATIVE 例外：动作表里它按 CAMPAIGN 层记，这里改为 SEARCH_TERM，
---                对象键 = tenant|profile|SEARCH_TERM|范围类型|范围ID|小写词。
---                范围：否词(广告活动) 取 campaign_id，否词(广告组)/否品 取 ad_group_id；
---                词：action_term 转小写去空格（否品的 ASIN 在搜索词表里是小写 b0...）。
---                action_term 或范围 ID 为空时 perf_key 为空，取不到数，判 INCONCLUSIVE。
---                neg_scope_type/neg_scope_id/neg_term 供第 3 步只抽取这些词的表现，避免扫全量搜索词。
+--                ADD_NEGATIVE 例外：动作表里它按 CAMPAIGN 层记，这里改为词所在的范围：
+--                否词(广告活动) → perf_level=CAMPAIGN，键 tenant|profile|CAMPAIGN|campaign_id；
+--                否词(广告组)/否品 → perf_level=AD_GROUP，键 tenant|profile|AD_GROUP|ad_group_id。
+--                范围 ID 为空时 perf_key 为空，取不到数，判 INCONCLUSIVE。
+--    neg_scope_type/neg_scope_id/neg_term/neg_term_key：否词动作的范围与被否词（小写去空格，
+--                否品的 ASIN 在搜索词表里是小写 b0...），neg_term_key 对应第 3 步的搜索词行，
+--                只用来算 7b 的“被否词占比”，不是效果对象。
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_act;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_act as
@@ -134,20 +149,26 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_act as
           ,a.action_source
           ,coalesce(nullif(a.action_date_site,''), a.action_date_bj) as ad_str
           ,to_date(coalesce(nullif(a.action_date_site,''), a.action_date_bj), 'yyyy-mm-dd') as ad
-          ,case when a.action_type = 'ADD_NEGATIVE' then 'SEARCH_TERM' else a.obj_type end as perf_level
           ,case when a.action_type = 'ADD_NEGATIVE'
-                then case when nullif(trim(a.action_term),'') is not null
-                           and (case when a.action_name = '否词(广告活动)' then a.campaign_id else a.ad_group_id end) is not null
-                          then concat_ws('|', a.tenant_id, a.profile_id, 'SEARCH_TERM'
+                then case when a.action_name = '否词(广告活动)' then 'CAMPAIGN' else 'AD_GROUP' end
+                else a.obj_type end as perf_level
+          ,case when a.action_type = 'ADD_NEGATIVE'
+                then case when (case when a.action_name = '否词(广告活动)' then a.campaign_id else a.ad_group_id end) is not null
+                          then concat_ws('|', a.tenant_id, a.profile_id
                                         ,case when a.action_name = '否词(广告活动)' then 'CAMPAIGN' else 'AD_GROUP' end
-                                        ,case when a.action_name = '否词(广告活动)' then a.campaign_id else a.ad_group_id end
-                                        ,lower(trim(a.action_term))) end
+                                        ,case when a.action_name = '否词(广告活动)' then a.campaign_id else a.ad_group_id end) end
                 else a.obj_key end as perf_key
-          ,case when a.action_type = 'ADD_NEGATIVE' and nullif(trim(a.action_term),'') is not null
+          ,case when a.action_type = 'ADD_NEGATIVE'
                 then case when a.action_name = '否词(广告活动)' then 'CAMPAIGN' else 'AD_GROUP' end end as neg_scope_type
-          ,case when a.action_type = 'ADD_NEGATIVE' and nullif(trim(a.action_term),'') is not null
+          ,case when a.action_type = 'ADD_NEGATIVE'
                 then case when a.action_name = '否词(广告活动)' then a.campaign_id else a.ad_group_id end end as neg_scope_id
-          ,case when a.action_type = 'ADD_NEGATIVE' then lower(trim(a.action_term)) end as neg_term
+          ,case when a.action_type = 'ADD_NEGATIVE' then nullif(lower(trim(a.action_term)),'') end as neg_term
+          ,case when a.action_type = 'ADD_NEGATIVE' and nullif(trim(a.action_term),'') is not null
+                 and (case when a.action_name = '否词(广告活动)' then a.campaign_id else a.ad_group_id end) is not null
+                then concat_ws('|', a.tenant_id, a.profile_id, 'SEARCH_TERM'
+                              ,case when a.action_name = '否词(广告活动)' then 'CAMPAIGN' else 'AD_GROUP' end
+                              ,case when a.action_name = '否词(广告活动)' then a.campaign_id else a.ad_group_id end
+                              ,lower(trim(a.action_term))) end as neg_term_key
     from fenghuo_db.ad_ai_sig_ops_cal_action_ds a
     where a.ds >= to_char(dateadd(to_date('${bizdate}','yyyymmdd'), -45, 'dd'), 'yyyymmdd')
       and a.ds <= '${bizdate}'
@@ -170,7 +191,11 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_act as
 --    注意：同一 (租户, 站点, 对象) 每天只出一行（已 group by 到天），
 --          所以第 4/5 步的区间 join 不会因重复行把指标放大。
 --    obj_key 里带 perf_level，TARGET 与 CAMPAIGN 的 ID 即使字符串相同也不会串。
---    第三、四段 SEARCH_TERM（仅供 ADD_NEGATIVE）：取 SP 搜索词日表现，ds 即报表日期
+--    第三段 AD_GROUP（仅供 ADD_NEGATIVE）：广告组级日表现，取 sku_df 按广告组汇总，
+--      只抽取动作里出现过的广告组。键 tenant|profile|AD_GROUP|ad_group_id。
+--      否词(广告活动) 的范围是活动，直接用上面的 CAMPAIGN 段。
+--      AD_GROUP 不进第 6 步 base_daily（只取 CAMPAIGN 层），不会重复计全店。
+--    第四、五段 SEARCH_TERM（仅供 ADD_NEGATIVE 算被否词占比，不是效果对象）：取 SP 搜索词日表现，ds 即报表日期
 --      （已用 target_df 同日花费核对：去重后相差约 2%，两者对得上）。
 --      ⚠ 搜索词表粒度是“广告组×广告产品×关键词×搜索词”，同一搜索词的花费/点击/订单
 --        会按广告产品数重复出现（实测 13571 组重复，值完全相同），直接 sum 会放大数倍到数十倍。
@@ -210,6 +235,24 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_perf_obj as
       and report_date >= dateadd(to_date('${bizdate}','yyyymmdd'), -180, 'dd')
       and campaign_id is not null and campaign_id <> ''
     group by tenant_id, profile_id, campaign_id, to_date(to_char(report_date,'yyyy-mm-dd'), 'yyyy-mm-dd')
+    union all
+    select s.tenant_id, s.profile_id
+          ,concat_ws('|', s.tenant_id, s.profile_id, 'AD_GROUP', s.ad_group_id) as obj_key
+          ,'AD_GROUP' as perf_level
+          ,to_date(to_char(s.report_date,'yyyy-mm-dd'), 'yyyy-mm-dd') as d
+          ,sum(s.impressions) as impr
+          ,sum(s.clicks)      as clk
+          ,sum(s.cost)        as cost
+          ,sum(s.order_cnt)   as ord
+          ,sum(s.sale_amt)    as sales
+    from fenghuo_db.adv_eva_amzn_sku_df s
+    join (select distinct tenant_id, profile_id, neg_scope_id
+          from temp_ad_ai_sig_ops_cal_outcome_df_act
+          where neg_scope_type = 'AD_GROUP' and neg_scope_id is not null) k
+      on  s.tenant_id = k.tenant_id and s.profile_id = k.profile_id and s.ad_group_id = k.neg_scope_id
+    where s.ds = '${bizdate}'
+      and s.report_date >= dateadd(to_date('${bizdate}','yyyymmdd'), -180, 'dd')
+    group by s.tenant_id, s.profile_id, s.ad_group_id, to_date(to_char(s.report_date,'yyyy-mm-dd'), 'yyyy-mm-dd')
     union all
     select tenant_id, profile_id
           ,concat_ws('|', tenant_id, profile_id, 'SEARCH_TERM', 'AD_GROUP', ad_group_id, term) as obj_key
@@ -294,8 +337,8 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_pre as
 --          数据不会被补 0，但 post 的实际天数会短于 win_days。
 --          这种行仍会参与判定，审核时需结合 action_date_site 与 evaluated_at 判断观察期是否走完。
 -- ---------------------------------------------------------------------------
-drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_post_raw;
-create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_post_raw as
+drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_post;
+create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_post as
     select a.action_id, w.win_days
           ,sum(p.impr)  as post_impr
           ,sum(p.clk)   as post_clicks
@@ -311,42 +354,6 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_post_raw as
      and p.d >= dateadd(a.ad, 1, 'dd')
      and p.d <= dateadd(a.ad, w.win_days, 'dd')
     group by a.action_id, w.win_days
-;
-
--- 5b. 搜索词数据截止日 + post 补零（仅 ADD_NEGATIVE）
---    为什么要补零：否词生效后，该词在范围内不再产生花费，搜索词表里就没有 post 行；
---          “没有 post 行”恰恰是拦截成功，不能像其他类型那样判 INCONCLUSIVE。
---    什么时候才能补零：post 窗口 [ad+1, ad+win_days] 的最后一天必须已有搜索词分区
---          （ad + win_days <= 分区最新日期）。窗口没走完时，没行可能只是数据还没到，
---          补零会把“数据延迟”误判成“拦截成功”，此时第 8 步判 INCONCLUSIVE。
---    注意：搜索词分区通常比 bizdate 晚 1~2 天，近期的否词动作会因此暂时判 INCONCLUSIVE。
-drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_st_cut;
-create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_st_cut as
-    select to_date(max_pt('fenghuo_db.ad_ai_cdm_dwd_sp_adgroup_adproduct_searchterm_ds'), 'yyyymmdd') as max_d
-;
-
-drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_post;
-create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_post as
-    select action_id, win_days
-          ,cast(post_impr as bigint) as post_impr, cast(post_clicks as bigint) as post_clicks
-          ,cast(post_cost as double) as post_cost
-          ,cast(post_orders as bigint) as post_orders, cast(post_sales as double) as post_sales
-    from temp_ad_ai_sig_ops_cal_outcome_df_post_raw
-    union all
-    select a.action_id, w.win_days
-          ,cast(0 as bigint) as post_impr, cast(0 as bigint) as post_clicks
-          ,cast(0 as double) as post_cost
-          ,cast(0 as bigint) as post_orders, cast(0 as double) as post_sales
-    from temp_ad_ai_sig_ops_cal_outcome_df_act a
-    cross join temp_ad_ai_sig_ops_cal_outcome_df_win w
-    cross join temp_ad_ai_sig_ops_cal_outcome_df_st_cut c
-    join temp_ad_ai_sig_ops_cal_outcome_df_pre pr
-      on pr.action_id = a.action_id and pr.win_days = w.win_days
-    left join temp_ad_ai_sig_ops_cal_outcome_df_post_raw r
-      on r.action_id = a.action_id and r.win_days = w.win_days
-    where a.perf_level = 'SEARCH_TERM'
-      and r.action_id is null
-      and dateadd(a.ad, w.win_days, 'dd') <= c.max_d
 ;
 
 -- ---------------------------------------------------------------------------
@@ -394,6 +401,51 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_base as
 ;
 
 -- ---------------------------------------------------------------------------
+-- 7b. neg_share：否词动作的“被否词占范围的比例”（仅 ADD_NEGATIVE）
+--    为什么要这一步：否词的效果看范围（广告组/活动）前后变化，但范围的变化是不是被否的词带来的，
+--          取决于这些词占范围多大。占比太小（如 2%），范围的涨跌基本是别的原因，不能算在否词头上。
+--    口径：同一范围、同一动作日，被否的所有不同词，在动作前窗口 [ad - win_days, ad - 1]
+--          的点击/花费/订单合计（词按小写去重，同一个词重复否定不会重复计）。
+--          占比 = neg_clk / 范围动作前点击（pre_clicks），在第 8 步算。
+--    为什么按“同一范围同一天”合并：批量否词很常见（单租户 6 天 4420 条否词(广告组)），
+--          单个词占比都很小，合起来才是这次动作真正动到的流量，逐词算会把整批误判成“占比太小”。
+--          副作用：同一范围同一天的多条否词动作，范围前后表现与占比完全相同，verdict 也相同，
+--          下游按动作条数统计时会被重复计（memory_df 统计时注意）。
+--    取不到的词（搜索词表只有 SP、词没出现过）不贡献点击，占比偏低，偏向判 INCONCLUSIVE，不会误判有效。
+-- ---------------------------------------------------------------------------
+drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_neg_share;
+create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_neg_share as
+    select a.tenant_id, a.profile_id, a.neg_scope_type, a.neg_scope_id, a.ad_str, w.win_days
+          ,sum(p.clk)  as neg_clk
+          ,sum(p.cost) as neg_cost
+          ,sum(p.ord)  as neg_ord
+    from (select distinct tenant_id, profile_id, neg_scope_type, neg_scope_id, ad, ad_str, neg_term_key
+          from temp_ad_ai_sig_ops_cal_outcome_df_act
+          where neg_term_key is not null) a
+    cross join temp_ad_ai_sig_ops_cal_outcome_df_win w
+    join temp_ad_ai_sig_ops_cal_outcome_df_perf_obj p
+      on  p.obj_key = a.neg_term_key
+     and p.d >= dateadd(a.ad, -w.win_days, 'dd')
+     and p.d <= dateadd(a.ad, -1, 'dd')
+    group by a.tenant_id, a.profile_id, a.neg_scope_type, a.neg_scope_id, a.ad_str, w.win_days
+;
+
+-- ---------------------------------------------------------------------------
+-- 7c. data_cut：各租户活动日表现的最新日期（仅 ADD_NEGATIVE 判“观察期走完”用）
+--    为什么：动作后窗口没走完时，post 只累计到有数据的那天，订单天然偏少，
+--          会把“窗口短”误判成“订单下降”（HARMED）。否词的 HARMED 靠订单下降判定，必须避免这种误判。
+--    口径：窗口走完 = 动作日 + win_days <= 该租户 CAMPAIGN 层最新有表现的日期。
+--    其他动作类型也有同样的问题（见第 5 步注释），这里不改，只对 ADD_NEGATIVE 加这一条。
+-- ---------------------------------------------------------------------------
+drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_data_cut;
+create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_data_cut as
+    select tenant_id, max(d) as max_d
+    from temp_ad_ai_sig_ops_cal_outcome_df_perf_obj
+    where perf_level = 'CAMPAIGN'
+    group by tenant_id
+;
+
+-- ---------------------------------------------------------------------------
 -- 8. 结果写入：计算比率、lift、verdict
 --    输入：动作 × 窗口（第 2、1 步）左关联 pre / post / base（第 4/5/7 步）。
 --          用 left join 是刻意的：没有对象的行也要保留，判 INCONCLUSIVE，
@@ -423,30 +475,37 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_base as
 --           花费下降 ≥ 5% 且 订单下降 < 10%          → EFFECTIVE
 --      ⑧ 暂停/降预算类，订单下降 ≥ 30%              → HARMED
 --      ⑨ 其余（含 CREATE/ENABLE 这些尚无规则的类型）→ INEFFECTIVE
---      ADD_NEGATIVE 单独走一套，写在 CASE 最前面，不经过上面的 ①②（见下方 8.3b）
+--      ADD_NEGATIVE 在 ①② 之后单独走一套（见下方 8.3b），不用 ③~⑨
 --      注意：⑤ 必须排在 ⑥ 前面——降价后 ACOS 好看但订单被打掉 30% 以上，是“伤害”而不是“有效”。
 --            ③④⑤⑥⑦⑧ 的阈值（10%/30%/30%/5%/5%·10%/30%）都是 v1 设计值，未经回测，
 --            需按租户用 S7 校准（设计文档待确认第 5 条）。
 --            CREATE/ENABLE 暂无规则，落入 ⑨ 的 INEFFECTIVE 不代表“真的无效”，下游统计时需区分。
 --
---    8.3b ADD_NEGATIVE 判定（对象 = 范围×搜索词，pre/post 是该词在该范围内的表现）
+--    8.3b ADD_NEGATIVE 判定（对象 = 词所在的范围，pre/post 是范围自身的前后表现）
 --      动作：否词(广告组)、否词(广告活动)、否品（日志里 entity_type 都是 NEGATIVE_KEYWORD，
 --            change_type=CREATED；否品的 action_term 是 ASIN；日志不含匹配类型，看不出精确/词组否定）
---      业务逻辑：否词的目的是止住“没产出的花费”，同时不误伤出单词。所以先看有没有拦住，
---                再看被拦的词值不值得拦。
---      ① 动作前没有该词表现，或点击 < 5         → INCONCLUSIVE（预防性否词/样本不足，无从评价；
---                                                  单租户试算约 97% 的否词动作落在这里，其中 92% 是动作前完全没有该词）
---      ② 观察期没走完（ad+win_days 晚于搜索词表最新分区）→ INCONCLUSIVE（防止把数据延迟当成拦截成功）
---      ③ 动作后花费 > 动作前花费 × 20%          → INEFFECTIVE（没拦住：花费没降够 80%）
---      ④ 拦住了，且动作前无订单                  → EFFECTIVE（止住无产出花费）
---      ⑤ 拦住了，有订单，动作前 ACOS ≥ 100%      → EFFECTIVE（拦的是亏钱词）
---      ⑥ 拦住了，有订单，动作前 ACOS ≤ 30%       → HARMED（拦掉了一个表现很好的出单词）
---      ⑦ 其余（有订单，ACOS 在 30%~100% 之间）   → INEFFECTIVE（拦了，但不能判定对错）
---      “动作后无数据”在这里不是 INCONCLUSIVE：观察期走完后第 5b 步补 0，视为拦住。
---      限制：只衡量“这个词本身”，花费可能转移到相近词上，不等于整体花费下降；
---            否品只看 ASIN 作为搜索词的花费，商品详情页展位的花费在 target 表里，这里没有；
---            搜索词表只有 SP；campaign 级否词实测样本很少（单租户 6 天仅 12 条），规则未经验证；
---            20% / 5 次点击 / 30% / 100% 是 v1 设计值，用单租户试算过分布（拦住的占绝大多数），未回测。
+--      为什么看范围而不是词：否定后该词没有流量，前后无法比较，必须看它所在的广告组/活动。
+--            否词(广告活动) 取活动，否词(广告组)/否品 取广告组。
+--      业务逻辑：否词是想省下被否词的无效花费，同时不丢订单。范围的订单没掉、花费降下来，才算有效；
+--            但范围的涨跌只有在被否词占比足够大时，才能算在否词头上。
+--      先走通用的 ①②（范围前后无数据、前后曝光都 < 100 → INCONCLUSIVE），再：
+--      ⓪ 观察期没走完（动作日 + 窗口天数晚于租户活动表现的最新日期） → INCONCLUSIVE（见 7c）
+--      ⓐ 被否词点击占范围点击 < 10%（含范围动作前无点击） → INCONCLUSIVE（占比太小，无法归因）
+--      ⓑ0 订单掉得多、被否词也有订单，但范围点击降幅 > 被否词点击占比 + 30 个百分点 → INCONCLUSIVE
+--           被否的词只占范围 19% 的点击，范围点击却掉了 98%，说明范围整体停投/被暂停/归档等别的原因，
+--           不能算在否词头上（单租户试算：28 天窗口里这类占了 HARMED 的大头，曝光掉到 0.3%）
+--      ⓑ 范围动作前订单 ≥ 5，动作后订单 < 动作前 70%，且被否词动作前有订单 → HARMED
+--           三个条件缺一不可：订单样本太少时波动很大；被否词自己没订单就不可能是它带走了订单
+--      ⓒ 范围动作后订单 ≥ 动作前 90%，且范围花费降幅 ≥ 被否词动作前花费的一半 → EFFECTIVE
+--           即：订单守住了，并且省下的钱至少兑现了被否词烧掉的一半
+--      ⓓ 其余 → INEFFECTIVE
+--      为什么 HARMED 要加限制：单租户实测，随机取没做否词的广告组，7 天订单相对大盘降 ≥ 30% 的也有约 50%，
+--            单看订单下降区分不出否词的影响（试算时否词广告组与随机广告组的“HARMED 比例”几乎没差别）。
+--      限制：同一范围同一天的多条否词动作共用同一组结果（见 7b）；
+--            范围里同期的其他动作（调价、加词、别的否词）无法剥离，范围变化是它们的合力；
+--            占比用搜索词表算，只有 SP，SB/SD 的否词取不到词，占比为 0，判 INCONCLUSIVE；
+--            否词(广告活动) 实测样本很少（单租户 6 天仅 12 条），规则对它未经验证；
+--            10% / 5 单 / 70% / 90% / 一半 / 30 个百分点 都是 v1 设计值，未回测。
 --
 --    8.4 evaluated_at
 --      写分区日期 bizdate，不是动作的实际评估时间。
@@ -483,17 +542,26 @@ select
           then (po.post_cost - pr.pre_cost) / pr.pre_cost
              - nvl(case when b.pre_cost > 0 then (b.post_cost - b.pre_cost) / b.pre_cost end, 0) end   as lift_cost_pct
    ,case
-        when a.action_type = 'ADD_NEGATIVE' then
-             case when pr.action_id is null or nvl(pr.pre_clicks,0) < 5                       then 'INCONCLUSIVE'
-                  when dateadd(a.ad, w.win_days, 'dd') > c.max_d                              then 'INCONCLUSIVE'
-                  when po.action_id is null                                                   then 'INCONCLUSIVE'
-                  when nvl(po.post_cost,0) > nvl(pr.pre_cost,0) * 0.20                        then 'INEFFECTIVE'
-                  when nvl(pr.pre_orders,0) = 0                                               then 'EFFECTIVE'
-                  when pr.pre_sales > 0 and pr.pre_cost / pr.pre_sales >= 1.0                 then 'EFFECTIVE'
-                  when pr.pre_sales > 0 and pr.pre_cost / pr.pre_sales <= 0.30                then 'HARMED'
-                  else 'INEFFECTIVE' end
         when pr.action_id is null or po.action_id is null                                     then 'INCONCLUSIVE'
         when nvl(po.post_impr,0) < 100 and nvl(pr.pre_impr,0) < 100                          then 'INCONCLUSIVE'
+        when a.action_type = 'ADD_NEGATIVE'
+             and (dc.max_d is null or dateadd(a.ad, w.win_days, 'dd') > dc.max_d)            then 'INCONCLUSIVE'
+        when a.action_type = 'ADD_NEGATIVE'
+             and (nvl(pr.pre_clicks,0) = 0 or nvl(ns.neg_clk,0) < 0.10 * pr.pre_clicks)      then 'INCONCLUSIVE'
+        when a.action_type = 'ADD_NEGATIVE'
+             and pr.pre_orders >= 5
+             and nvl(po.post_orders,0) < pr.pre_orders * 0.70
+             and nvl(ns.neg_ord,0) > 0
+             and (1 - nvl(po.post_clicks,0) * 1.0 / pr.pre_clicks) > nvl(ns.neg_clk,0) * 1.0 / pr.pre_clicks + 0.30
+                                                                                             then 'INCONCLUSIVE'
+        when a.action_type = 'ADD_NEGATIVE'
+             and pr.pre_orders >= 5
+             and nvl(po.post_orders,0) < pr.pre_orders * 0.70
+             and nvl(ns.neg_ord,0) > 0                                                       then 'HARMED'
+        when a.action_type = 'ADD_NEGATIVE'
+             and nvl(po.post_orders,0) >= nvl(pr.pre_orders,0) * 0.90
+             and nvl(pr.pre_cost,0) - nvl(po.post_cost,0) >= 0.5 * nvl(ns.neg_cost,0)        then 'EFFECTIVE'
+        when a.action_type = 'ADD_NEGATIVE'                                                  then 'INEFFECTIVE'
         when a.action_type in ('BID_UP','BUDGET_UP','ADD_TARGET','SET_PLACEMENT_BID')
              and nvl(po.post_orders,0) > nvl(pr.pre_orders,0)
              and nvl(po.post_sales,0) > 0
@@ -516,10 +584,18 @@ select
         else 'INEFFECTIVE'
       end                                                                        as verdict
    ,'${bizdate}'                                                                 as evaluated_at
+   ,case when a.action_type = 'ADD_NEGATIVE' and pr.pre_clicks > 0
+         then nvl(ns.neg_clk,0) * 1.0 / pr.pre_clicks end                                 as neg_click_share
+   ,case when a.action_type = 'ADD_NEGATIVE' then nvl(ns.neg_cost,0) end                  as neg_cost
+   ,case when a.action_type = 'ADD_NEGATIVE' then nvl(ns.neg_ord,0) end                   as neg_orders
 from temp_ad_ai_sig_ops_cal_outcome_df_act a
 cross join temp_ad_ai_sig_ops_cal_outcome_df_win w
-cross join temp_ad_ai_sig_ops_cal_outcome_df_st_cut c
 left join temp_ad_ai_sig_ops_cal_outcome_df_pre  pr on pr.action_id = a.action_id and pr.win_days = w.win_days
 left join temp_ad_ai_sig_ops_cal_outcome_df_post po on po.action_id = a.action_id and po.win_days = w.win_days
 left join temp_ad_ai_sig_ops_cal_outcome_df_base b  on b.action_id  = a.action_id and b.win_days  = w.win_days
+left join temp_ad_ai_sig_ops_cal_outcome_df_data_cut dc on dc.tenant_id = a.tenant_id
+left join temp_ad_ai_sig_ops_cal_outcome_df_neg_share ns
+       on  ns.tenant_id = a.tenant_id and ns.profile_id = a.profile_id
+       and ns.neg_scope_type = a.neg_scope_type and ns.neg_scope_id = a.neg_scope_id
+       and ns.ad_str = a.ad_str and ns.win_days = w.win_days
 ;

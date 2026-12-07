@@ -467,3 +467,15 @@ article th:last-child { border-radius: 0 8px 8px 0; }
 .explorer-content {
   margin-top: 0.35rem;
 }
+
+// ── 文件树缩进：文件名与同层文件夹名左对齐（实测偏移：文件夹名距容器 28px）──
+// 缩进交给结构：子列表的缩进 = 箭头宽度 + 间距，文件名不再单独加内边距
+.explorer ul li > a {
+  padding: 0.12rem 0.5rem;
+}
+.explorer .explorer-ul > li > a {
+  padding-left: 28px;          // 顶层文件与顶层文件夹名对齐
+}
+.explorer .folder-outer > ul {
+  padding-left: 19px;          // 14px 箭头 + 5px 间距
+}

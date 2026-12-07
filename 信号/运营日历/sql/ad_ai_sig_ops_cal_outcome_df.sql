@@ -107,6 +107,7 @@ lifecycle 730
 --    作用：把 7/14/28 三个窗口展开成 3 行，后续与动作 cross join 得到
 --          “每个动作 × 每个窗口”的评估行。
 --    口径：窗口天数同时用于 pre 与 post，两侧等长，便于比较前后变化。
+--    后面所有与本表的 cross join 都带 /*+ mapjoin(w) */：本表只有 3 行，不加提示会被判成笛卡尔积（ODPS-0130252）。
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_win;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_win as
@@ -311,7 +312,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_perf_obj as
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_pre;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_pre as
-    select a.action_id, w.win_days
+    select /*+ mapjoin(w) */ a.action_id, w.win_days
           ,sum(p.impr)  as pre_impr
           ,sum(p.clk)   as pre_clicks
           ,sum(p.cost)  as pre_cost
@@ -339,7 +340,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_pre as
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_post;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_post as
-    select a.action_id, w.win_days
+    select /*+ mapjoin(w) */ a.action_id, w.win_days
           ,sum(p.impr)  as post_impr
           ,sum(p.clk)   as post_clicks
           ,sum(p.cost)  as post_cost
@@ -386,7 +387,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_base_daily as
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_base;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_base as
-    select a.action_id, w.win_days
+    select /*+ mapjoin(w) */ a.action_id, w.win_days
           ,sum(case when b.d <  a.ad then b.cost else 0 end) as pre_cost
           ,sum(case when b.d >= a.ad then b.cost else 0 end) as post_cost
           ,sum(case when b.d <  a.ad then b.ord  else 0 end) as pre_ord
@@ -415,7 +416,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_base as
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_neg_share;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_neg_share as
-    select a.tenant_id, a.profile_id, a.neg_scope_type, a.neg_scope_id, a.ad_str, w.win_days
+    select /*+ mapjoin(w) */ a.tenant_id, a.profile_id, a.neg_scope_type, a.neg_scope_id, a.ad_str, w.win_days
           ,sum(p.clk)  as neg_clk
           ,sum(p.cost) as neg_cost
           ,sum(p.ord)  as neg_ord
@@ -511,7 +512,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_data_cut as
 --      写分区日期 bizdate，不是动作的实际评估时间。
 -- ---------------------------------------------------------------------------
 insert overwrite table ad_ai_sig_ops_cal_outcome_df partition (ds = '${bizdate}')
-select
+select /*+ mapjoin(w) */
     a.action_id
    ,a.tenant_id
    ,a.profile_id

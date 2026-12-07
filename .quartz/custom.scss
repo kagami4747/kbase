@@ -481,3 +481,11 @@ article th:last-child { border-radius: 0 8px 8px 0; }
 .explorer .folder-outer > ul {
   padding-left: 16px;          // 10.5px 箭头 + 6px 间距
 }
+
+// 折叠状态：默认折叠高度写死为 1.2rem/1.4rem，标题加了内边距后会被裁切，这里放大
+.explorer.collapsed {
+  flex: 0 1 2.6rem;
+}
+.toc:has(button.toc-header.collapsed) {
+  flex: 0 1 2.6rem;
+}

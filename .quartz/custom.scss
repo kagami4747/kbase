@@ -236,3 +236,188 @@ a,
 .page-listing .desc a {
   font-weight: 400;
 }
+
+// ═════════════════════════════════════════════════════════════════
+// Obsidian Publish 风格（保留当前的栏宽与侧栏位置）
+// ═════════════════════════════════════════════════════════════════
+
+// 站点标题：宝石图标 + 常规黑色字
+.page-title {
+  font-size: 1.3rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  a {
+    color: var(--dark);
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  a::before {
+    content: "";
+    width: 1.35rem;
+    height: 1.35rem;
+    flex: none;
+    background: no-repeat center / contain
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%237c4dff' d='M12 1.5 4.2 7.6l-1.5 8.2L9.4 22.5h5.2l6.7-6.7-1.5-8.2z'/%3E%3Cpath fill='%23ffffff' fill-opacity='.35' d='M12 1.5 9.4 22.5 4.2 7.6zM12 1.5l2.6 21 5.2-14.9z'/%3E%3C/svg%3E");
+  }
+}
+
+// 搜索框：白底圆角细边
+.search > .search-button {
+  background: var(--light);
+  border: 1px solid var(--lightgray);
+  border-radius: 999px;
+  padding: 0.35rem 0.9rem;
+}
+
+// 侧栏：文字黑色，当前页浅灰圆角底，悬停才出现强调色
+.explorer a,
+.explorer .folder-title,
+.explorer button span {
+  color: var(--darkgray) !important;
+}
+.explorer a:hover,
+.explorer button:hover span {
+  color: var(--secondary) !important;
+}
+.explorer li > a,
+.explorer .folder-container > div {
+  padding: 0.28rem 0.6rem;
+  border-radius: 6px;
+}
+.explorer a.active {
+  color: var(--dark) !important;
+  background: color-mix(in srgb, var(--lightgray) 70%, transparent);
+}
+.explorer .explorer-content {
+  color: var(--dark);
+}
+
+// 正文链接：深色常规字，淡下划线，悬停变强调色
+article a,
+.backlinks a,
+.page-listing a {
+  color: var(--dark);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--gray) 55%, transparent);
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+  background: transparent;
+  &:hover {
+    color: var(--secondary);
+    text-decoration-color: var(--secondary);
+  }
+}
+article a.internal {
+  background: transparent;
+  padding: 0;
+}
+article a.internal.tag-link,
+.tag-link {
+  text-decoration: none;
+}
+article a[role="anchor"],
+.breadcrumb-container a {
+  text-decoration: none;
+}
+.breadcrumb-container a {
+  color: var(--gray);
+  &:hover {
+    color: var(--dark);
+  }
+}
+
+// 标题：对齐 Obsidian 的层级，h2 带细线
+article > h1 {
+  font-size: 2.2rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+article h2 {
+  font-size: 1.6rem;
+  font-weight: 700;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--lightgray);
+}
+article h3 {
+  font-size: 1.25rem;
+  font-weight: 650;
+}
+article h4 {
+  font-weight: 650;
+}
+
+// 代码：浅灰底、无边框
+article code {
+  background: color-mix(in srgb, var(--lightgray) 45%, transparent);
+  border-radius: 5px;
+  padding: 0.1rem 0.35rem;
+}
+article pre {
+  background: color-mix(in srgb, var(--lightgray) 30%, transparent);
+  border-radius: 10px;
+  padding: 0.5rem 0.9rem;
+}
+article pre code {
+  background: transparent;
+  padding: 0;
+}
+
+// 引用：淡紫底，圆角
+article blockquote {
+  background: var(--highlight);
+  border-radius: 10px;
+}
+
+// 表格：无竖线，表头粗体，隔行淡灰
+article th {
+  border-bottom: none;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--lightgray) 45%, transparent);
+}
+article tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--lightgray) 22%, transparent);
+}
+article th:first-child { border-radius: 8px 0 0 8px; }
+article th:last-child { border-radius: 0 8px 8px 0; }
+
+// 右侧：目录当前项强调，其余灰色；图谱圆角白底细边
+.toc a {
+  color: var(--gray);
+  &:hover { color: var(--dark); }
+}
+.toc a.in-view {
+  color: var(--dark);
+}
+.graph > .graph-outer {
+  background: var(--light);
+  border: 1px solid var(--lightgray);
+  border-radius: 12px;
+}
+.toc > button,
+.backlinks > h3,
+.graph > h3 {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--dark);
+}
+
+// ── 微调 ──
+.explorer li > a,
+.explorer .folder-container > div {
+  padding: 0.12rem 0.5rem;
+}
+.explorer ul {
+  gap: 0;
+}
+.explorer svg.folder-icon,
+.explorer .fold-icon {
+  color: var(--gray);
+}
+.backlinks a,
+.page-listing a {
+  text-decoration: none;
+  color: var(--darkgray);
+  &:hover { color: var(--secondary); }
+}

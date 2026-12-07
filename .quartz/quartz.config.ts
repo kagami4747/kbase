@@ -18,12 +18,12 @@ const config: QuartzConfig = {
     ignorePatterns: ["private", "templates", ".obsidian", ".quartz", ".github", "scripts"],
     defaultDateType: "modified",
     theme: {
-      fontOrigin: "googleFonts",
+      fontOrigin: "local",
       cdnCaching: true,
       typography: {
-        header: "Noto Serif SC",
-        body: "Noto Sans SC",
-        code: "JetBrains Mono",
+        header: "PingFang SC",
+        body: "PingFang SC",
+        code: "SF Mono",
       },
       colors: {
         lightMode: {

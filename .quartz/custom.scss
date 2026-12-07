@@ -1,0 +1,108 @@
+@use "./base.scss";
+
+// 目标：接近 Obsidian Publish / 本地阅读视图的紧凑、克制风格
+// 1) 整体字号略小（所有 rem 同比缩小）
+html {
+  font-size: 15px;
+}
+
+body {
+  line-height: 1.7;
+  -webkit-font-smoothing: antialiased;
+}
+
+// 2) 顶部留白：默认 6rem → 约 1.5rem
+.page > #quartz-body .sidebar {
+  padding-top: 1.5rem;
+  padding-left: 1.5rem;
+  padding-right: 1.5rem;
+}
+.page > #quartz-body .page-header {
+  margin-top: 1.5rem;
+}
+.page > #quartz-body .center > article {
+  margin-top: 0;
+}
+
+// 3) 标题层级：更收敛
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-weight: 650;
+  line-height: 1.35;
+}
+article > h1 {
+  font-size: 1.9rem;
+  margin-top: 1.5rem;
+}
+h1 {
+  font-size: 1.7rem;
+}
+h2 {
+  font-size: 1.4rem;
+  margin-top: 1.9rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid var(--lightgray);
+}
+h3 {
+  font-size: 1.15rem;
+  margin-top: 1.5rem;
+}
+h4 {
+  font-size: 1rem;
+}
+
+// 4) 正文
+article p,
+article li {
+  line-height: 1.75;
+}
+article p {
+  margin: 0.7rem 0;
+}
+article ul,
+article ol {
+  margin: 0.5rem 0;
+}
+
+// 5) 表格：不再被截断，超宽时可横向滚动
+article table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  font-size: 0.92rem;
+  border-collapse: collapse;
+}
+article th,
+article td {
+  padding: 0.45rem 0.7rem;
+  vertical-align: top;
+}
+article tbody tr:nth-child(even) {
+  background: var(--highlight);
+}
+
+// 6) 引用块 / 行内代码 / 代码块
+article blockquote {
+  border-left: 3px solid var(--tertiary);
+  background: var(--highlight);
+  border-radius: 0 6px 6px 0;
+  padding: 0.4rem 1rem;
+  margin: 1rem 0;
+}
+article code {
+  font-size: 0.85em;
+}
+article pre {
+  font-size: 0.85rem;
+  line-height: 1.55;
+}
+
+// 7) 左侧栏文件树更紧凑
+.explorer ul li > a,
+.explorer .folder-title {
+  font-size: 0.95rem;
+}

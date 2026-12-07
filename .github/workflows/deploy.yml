@@ -42,6 +42,7 @@ jobs:
           mv notes content
           cp content/.quartz/quartz.config.ts quartz.config.ts
           cp content/.quartz/quartz.layout.ts quartz.layout.ts
+          cp content/.quartz/custom.scss quartz/styles/custom.scss
           OWNER="${GITHUB_REPOSITORY_OWNER,,}"
           REPO="${GITHUB_REPOSITORY#*/}"
           sed -i "s|__BASE_URL__|${OWNER}.github.io/${REPO}|" quartz.config.ts

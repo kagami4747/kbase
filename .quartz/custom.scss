@@ -426,17 +426,19 @@ article th:last-child { border-radius: 0 8px 8px 0; }
 // ── 文件树：箭头与文字垂直对齐、行高一致 ─────────────────────────
 .explorer .folder-container {
   align-items: center;
-  min-height: 1.6rem;
+  min-height: 1.5rem;
 }
 .explorer .folder-container > svg,
 .explorer .folder-icon {
-  width: 0.95rem;
-  height: 0.95rem;
-  flex: 0 0 0.95rem;
-  margin-right: 0.45rem;
+  width: 0.7rem;
+  height: 0.7rem;
+  flex: 0 0 0.7rem;
+  margin-right: 0.4rem;
   margin-top: 0;
   vertical-align: middle;
   color: var(--gray);
+  stroke-width: 1.6;
+  opacity: 0.75;
 }
 .explorer .folder-container > div,
 .explorer .folder-container div > a,
@@ -447,8 +449,8 @@ article th:last-child { border-radius: 0 8px 8px 0; }
 }
 .explorer .folder-container div > button span,
 .explorer ul li > a {
-  line-height: 1.6rem;
-  font-size: 0.95rem;
+  line-height: 1.5rem;
+  font-size: 0.93rem;
 }
 .explorer ul li > a {
   padding-left: 1.4rem;   // 与文件夹名对齐：箭头宽度 + 间距
@@ -474,8 +476,8 @@ article th:last-child { border-radius: 0 8px 8px 0; }
   padding: 0.12rem 0.5rem;
 }
 .explorer .explorer-ul > li > a {
-  padding-left: 28px;          // 顶层文件与顶层文件夹名对齐
+  padding-left: 24px;          // 顶层文件与顶层文件夹名对齐
 }
 .explorer .folder-outer > ul {
-  padding-left: 19px;          // 14px 箭头 + 5px 间距
+  padding-left: 16px;          // 10.5px 箭头 + 6px 间距
 }

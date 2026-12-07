@@ -192,6 +192,8 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_act as
 --    注意：同一 (租户, 站点, 对象) 每天只出一行（已 group by 到天），
 --          所以第 4/5 步的区间 join 不会因重复行把指标放大。
 --    obj_key 里带 perf_level，TARGET 与 CAMPAIGN 的 ID 即使字符串相同也不会串。
+--    cost / sales 在这里统一转 double：源表是 decimal(18,6)，汇总后是 decimal(38,6)，
+--          下游比率是 decimal(38,18)，而结果表这些列是 double，insert 不会隐式转换（ODPS-0130071）。
 --    第三段 AD_GROUP（仅供 ADD_NEGATIVE）：广告组级日表现，取 sku_df 按广告组汇总，
 --      只抽取动作里出现过的广告组。键 tenant|profile|AD_GROUP|ad_group_id。
 --      否词(广告活动) 的范围是活动，直接用上面的 CAMPAIGN 段。
@@ -213,9 +215,9 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_perf_obj as
           ,to_date(to_char(report_date,'yyyy-mm-dd'), 'yyyy-mm-dd') as d
           ,sum(impressions) as impr
           ,sum(clicks)      as clk
-          ,sum(cost)        as cost
+          ,cast(sum(cost) as double)     as cost
           ,sum(order_cnt)   as ord
-          ,sum(sale_amt)    as sales
+          ,cast(sum(sale_amt) as double) as sales
     from fenghuo_db.adv_eva_amzn_target_df
     where ds = '${bizdate}'
       and report_date >= dateadd(to_date('${bizdate}','yyyymmdd'), -180, 'dd')
@@ -228,9 +230,9 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_perf_obj as
           ,to_date(to_char(report_date,'yyyy-mm-dd'), 'yyyy-mm-dd') as d
           ,sum(impressions) as impr
           ,sum(clicks)      as clk
-          ,sum(cost)        as cost
+          ,cast(sum(cost) as double)     as cost
           ,sum(order_cnt)   as ord
-          ,sum(sale_amt)    as sales
+          ,cast(sum(sale_amt) as double) as sales
     from fenghuo_db.adv_eva_amzn_sku_df
     where ds = '${bizdate}'
       and report_date >= dateadd(to_date('${bizdate}','yyyymmdd'), -180, 'dd')
@@ -243,9 +245,9 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_perf_obj as
           ,to_date(to_char(s.report_date,'yyyy-mm-dd'), 'yyyy-mm-dd') as d
           ,sum(s.impressions) as impr
           ,sum(s.clicks)      as clk
-          ,sum(s.cost)        as cost
+          ,cast(sum(s.cost) as double)     as cost
           ,sum(s.order_cnt)   as ord
-          ,sum(s.sale_amt)    as sales
+          ,cast(sum(s.sale_amt) as double) as sales
     from fenghuo_db.adv_eva_amzn_sku_df s
     join (select distinct tenant_id, profile_id, neg_scope_id
           from temp_ad_ai_sig_ops_cal_outcome_df_act
@@ -259,7 +261,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_perf_obj as
           ,concat_ws('|', tenant_id, profile_id, 'SEARCH_TERM', 'AD_GROUP', ad_group_id, term) as obj_key
           ,'SEARCH_TERM' as perf_level
           ,d
-          ,sum(impr) as impr, sum(clk) as clk, sum(cost) as cost, sum(ord) as ord, sum(sales) as sales
+          ,sum(impr) as impr, sum(clk) as clk, cast(sum(cost) as double) as cost, sum(ord) as ord, cast(sum(sales) as double) as sales
     from (
         select s.tenant_id, s.profile_id, s.ad_group_id, lower(trim(s.search_term)) as term, s.keyword_id
               ,to_date(s.ds, 'yyyymmdd') as d
@@ -281,7 +283,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_perf_obj as
           ,concat_ws('|', tenant_id, profile_id, 'SEARCH_TERM', 'CAMPAIGN', campaign_id, term) as obj_key
           ,'SEARCH_TERM' as perf_level
           ,d
-          ,sum(impr) as impr, sum(clk) as clk, sum(cost) as cost, sum(ord) as ord, sum(sales) as sales
+          ,sum(impr) as impr, sum(clk) as clk, cast(sum(cost) as double) as cost, sum(ord) as ord, cast(sum(sales) as double) as sales
     from (
         select s.tenant_id, s.profile_id, s.campaign_id, s.ad_group_id, lower(trim(s.search_term)) as term, s.keyword_id
               ,to_date(s.ds, 'yyyymmdd') as d

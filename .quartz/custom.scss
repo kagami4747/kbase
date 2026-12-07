@@ -1,30 +1,47 @@
 @use "./base.scss";
 
-// 目标：接近 Obsidian Publish / 本地阅读视图的紧凑、克制风格
-// 1) 整体字号略小（所有 rem 同比缩小）
+// 风格目标：简约、克制、少划线。靠留白、字重和浅底色区分层次，而不是线条。
+
+// ── 1) 整体字号与行距 ─────────────────────────────────────────────
 html {
   font-size: 15px;
 }
-
 body {
-  line-height: 1.7;
+  line-height: 1.75;
   -webkit-font-smoothing: antialiased;
 }
 
-// 2) 顶部留白：默认 6rem → 约 1.5rem
+// ── 2) 布局：侧栏贴近两侧，正文居中、限宽 ─────────────────────────
+.page {
+  max-width: 1760px;
+}
+@media (min-width: 1201px) {
+  .page > #quartz-body {
+    grid-template-columns: 250px minmax(0, 1fr) 270px;
+    column-gap: 1rem;
+    padding: 0 0.75rem;
+  }
+}
+@media (min-width: 801px) and (max-width: 1200px) {
+  .page > #quartz-body {
+    grid-template-columns: 250px minmax(0, 1fr);
+  }
+}
+.page > #quartz-body .center > .page-header,
+.page > #quartz-body .center > article {
+  max-width: 780px;
+  margin-left: auto;
+  margin-right: auto;
+}
 .page > #quartz-body .sidebar {
-  padding-top: 1.5rem;
-  padding-left: 1.5rem;
-  padding-right: 1.5rem;
+  padding: 1.5rem 0.75rem 2rem;
+  gap: 1rem;
 }
 .page > #quartz-body .page-header {
   margin-top: 1.5rem;
 }
-.page > #quartz-body .center > article {
-  margin-top: 0;
-}
 
-// 3) 标题层级：更收敛
+// ── 3) 标题：不再用分隔线 ─────────────────────────────────────────
 h1,
 h2,
 h3,
@@ -33,42 +50,43 @@ h5,
 h6 {
   font-weight: 650;
   line-height: 1.35;
+  border: none;
 }
 article > h1 {
   font-size: 1.9rem;
-  margin-top: 1.5rem;
+  margin-top: 1.25rem;
 }
-h1 {
-  font-size: 1.7rem;
-}
-h2 {
+article h2 {
   font-size: 1.4rem;
-  margin-top: 1.9rem;
-  padding-bottom: 0.25rem;
-  border-bottom: 1px solid var(--lightgray);
+  margin-top: 2.2rem;
 }
-h3 {
+article h3 {
   font-size: 1.15rem;
-  margin-top: 1.5rem;
+  margin-top: 1.7rem;
 }
-h4 {
+article h4 {
   font-size: 1rem;
 }
+.page-title {
+  font-size: 1.15rem;
+  margin: 0;
+}
 
-// 4) 正文
+// ── 4) 正文 ───────────────────────────────────────────────────────
 article p,
 article li {
-  line-height: 1.75;
+  line-height: 1.8;
 }
 article p {
-  margin: 0.7rem 0;
+  margin: 0.75rem 0;
 }
-article ul,
-article ol {
-  margin: 0.5rem 0;
+article hr {
+  border: none;
+  height: 0;
+  margin: 2rem 0;
 }
 
-// 5) 表格：不再被截断，超宽时可横向滚动
+// ── 5) 表格：只保留表头下一条极浅的线，行之间不画线 ──────────────
 article table {
   display: block;
   max-width: 100%;
@@ -76,33 +94,67 @@ article table {
   font-size: 0.92rem;
   border-collapse: collapse;
 }
+article th {
+  border-bottom: 1px solid var(--lightgray);
+  font-weight: 600;
+  color: var(--dark);
+}
 article th,
 article td {
-  padding: 0.45rem 0.7rem;
+  padding: 0.45rem 0.8rem;
   vertical-align: top;
+  line-height: 1.6;
+}
+article tr {
+  border-bottom: none;
 }
 article tbody tr:nth-child(even) {
-  background: var(--highlight);
+  background: color-mix(in srgb, var(--lightgray) 35%, transparent);
 }
 
-// 6) 引用块 / 行内代码 / 代码块
+// ── 6) 引用 / 代码：用浅底色代替边框和竖线 ───────────────────────
 article blockquote {
-  border-left: 3px solid var(--tertiary);
-  background: var(--highlight);
-  border-radius: 0 6px 6px 0;
-  padding: 0.4rem 1rem;
-  margin: 1rem 0;
+  border: none;
+  background: color-mix(in srgb, var(--lightgray) 45%, transparent);
+  border-radius: 8px;
+  padding: 0.5rem 1.1rem;
+  margin: 1.1rem 0;
 }
 article code {
-  font-size: 0.85em;
+  font-size: 0.86em;
 }
 article pre {
-  font-size: 0.85rem;
-  line-height: 1.55;
+  border: none;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--lightgray) 45%, transparent);
+  font-size: 0.86rem;
+  line-height: 1.6;
+  padding: 0.4rem 0.7rem;
+}
+article pre code {
+  background: transparent;
+}
+.footnotes {
+  border-top: none;
 }
 
-// 7) 左侧栏文件树更紧凑
+// ── 7) 侧栏：去框线、去嵌套竖线 ──────────────────────────────────
+.search > .search-button {
+  border: none;
+  background-color: color-mix(in srgb, var(--lightgray) 55%, transparent);
+  border-radius: 8px;
+}
+.explorer .folder-outer > ul {
+  border-left: none;
+  padding-left: 0.6rem;
+  margin-left: 0.2rem;
+}
 .explorer ul li > a,
 .explorer .folder-title {
   font-size: 0.95rem;
+}
+.graph > .graph-outer {
+  border: none;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--lightgray) 40%, transparent);
 }

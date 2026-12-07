@@ -20,6 +20,10 @@
 --            ASIN 行和 PARENT 行取，同一租户只会有其中一层有数据，取有数据的那层（stage_level 记录）；
 --         6) 阶段取自 stage_df 近 90 天分区的逐日快照，stage_df 开始运行之前的日期没有阶段（需要回填
 --            stage_df 历史分区才能补齐，且 stage_df 依赖的上游快照要仍在）。
+--         7) spend_today/cost_7d/sales_7d 在 temp_perf 聚合处统一 cast(... as double)：
+--            源表 cost/sale_amt 是 decimal(18,6)，sum 后是 decimal(38,6)，结果表这些列是 double，
+--            insert 不会隐式转换（ODPS-0130071），acos_7d 由它们相除得到，跟着一起变成 double；
+--            days_since_action 同理 cast(... as int)：datediff 返回 bigint，目标列是 int。
 -- ============================================================================
 
 create table if not exists ad_ai_sig_ops_cal_timeline_df
@@ -76,8 +80,8 @@ create table if not exists temp_ad_ai_sig_ops_cal_timeline_df_perf as
           ,concat_ws('|', tenant_id, profile_id, 'CAMPAIGN', campaign_id) as obj_key
           ,campaign_id, cast(null as string) as ad_group_id
           ,to_date(to_char(report_date,'yyyy-mm-dd'), 'yyyy-mm-dd') as stat_date
-          ,sum(impressions) as impr, sum(clicks) as clk, sum(cost) as cost
-          ,sum(order_cnt) as ord, sum(sale_amt) as sales
+          ,sum(impressions) as impr, sum(clicks) as clk, cast(sum(cost) as double) as cost
+          ,sum(order_cnt) as ord, cast(sum(sale_amt) as double) as sales
     from fenghuo_db.adv_eva_amzn_sku_df
     where ds = '${bizdate}'
       and report_date > dateadd(to_date('${bizdate}','yyyymmdd'), -90, 'dd')
@@ -92,8 +96,8 @@ create table if not exists temp_ad_ai_sig_ops_cal_timeline_df_perf as
           ,concat_ws('|', tenant_id, profile_id, 'TARGET', target_id) as obj_key
           ,campaign_id, ad_group_id
           ,to_date(to_char(report_date,'yyyy-mm-dd'), 'yyyy-mm-dd') as stat_date
-          ,sum(impressions) as impr, sum(clicks) as clk, sum(cost) as cost
-          ,sum(order_cnt) as ord, sum(sale_amt) as sales
+          ,sum(impressions) as impr, sum(clicks) as clk, cast(sum(cost) as double) as cost
+          ,sum(order_cnt) as ord, cast(sum(sale_amt) as double) as sales
     from fenghuo_db.adv_eva_amzn_target_df
     where ds = '${bizdate}'
       and report_date > dateadd(to_date('${bizdate}','yyyymmdd'), -90, 'dd')
@@ -272,7 +276,7 @@ select
    ,al.action_type                                           as last_action_type
    ,al.action_date_site                                      as last_action_date
    ,case when al.action_date_site is not null
-          then datediff(p.stat_date, to_date(al.action_date_site,'yyyy-mm-dd'), 'dd') end as days_since_action
+          then cast(datediff(p.stat_date, to_date(al.action_date_site,'yyyy-mm-dd'), 'dd') as int) end as days_since_action
    ,p.spend_today
    ,p.impr_7d
    ,p.clicks_7d

@@ -3,8 +3,8 @@
 -- 中文名: 运营日历服务宽表（对象 × 天）
 -- 粒度  : 对象 × 天（近 90 天内有花费或有动作的对象）
 -- 分区  : ds = 快照日期
--- 上游  : ad_ai_sig_ops_cal_stage_df / ad_ai_sig_ops_cal_event_df
---         ad_ai_sig_ops_cal_action_ds / ad_ai_sig_ops_cal_memory_df
+-- 上游  : fenghuo_db.ad_ai_sig_ops_cal_stage_df / fenghuo_db.ad_ai_sig_ops_cal_event_df
+--         fenghuo_db.ad_ai_sig_ops_cal_action_ds / fenghuo_db.ad_ai_sig_ops_cal_memory_df
 --         fenghuo_db.adv_eva_amzn_sku_df / adv_eva_amzn_target_df
 --         open_dw.adm_amazon_adv_camp_status_df
 -- 下游  : Agent 决策读侧（MCP 工具 get_object_timeline / get_object_state）
@@ -148,7 +148,7 @@ drop table if exists temp_ad_ai_sig_ops_cal_timeline_df_stage_hist;
 create table if not exists temp_ad_ai_sig_ops_cal_timeline_df_stage_hist as
     select stat_date, tenant_id, profile_id, stat_level, entity_id
           ,lifecycle, stage_computed, ad_week_no, scale_tier, is_promo, event_id
-    from ad_ai_sig_ops_cal_stage_df
+    from fenghuo_db.ad_ai_sig_ops_cal_stage_df
     where ds >= to_char(dateadd(to_date('${bizdate}','yyyymmdd'), -89, 'dd'), 'yyyymmdd')
       and ds <= '${bizdate}'
 ;
@@ -190,7 +190,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_timeline_df_mem as
     from (
         select obj_key, memory_type, memory_value
               ,row_number() over (partition by obj_key order by confidence desc, memory_type) as rn
-        from ad_ai_sig_ops_cal_memory_df
+        from fenghuo_db.ad_ai_sig_ops_cal_memory_df
         where ds = '${bizdate}'
     ) m
     where rn <= 3
@@ -306,7 +306,7 @@ left join (
     -- 取 event_df 算好的主事件（DURING > PRE > POST，再按 priority、coef），不再自己 max(phase)：
     -- 旧写法 max(phase) 的字典序是 'DURING' < 'POST' < 'PRE'，实际取到 PRE，大促当天会被判成预热期
     select tenant_id, profile_id, event_dt, phase
-    from ad_ai_sig_ops_cal_event_df
+    from fenghuo_db.ad_ai_sig_ops_cal_event_df
     where ds = '${bizdate}'
       and is_primary = 1
 ) ev

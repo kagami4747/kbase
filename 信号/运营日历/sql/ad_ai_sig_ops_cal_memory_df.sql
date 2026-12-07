@@ -3,7 +3,7 @@
 -- 中文名: 对象记忆/判例（运营日历 · 经验沉淀层）
 -- 粒度  : 对象 × 记忆类型（当前态，每日重算覆盖）
 -- 分区  : ds = 快照日期
--- 上游  : ad_ai_sig_ops_cal_action_ds / ad_ai_sig_ops_cal_outcome_df
+-- 上游  : fenghuo_db.ad_ai_sig_ops_cal_action_ds / fenghuo_db.ad_ai_sig_ops_cal_outcome_df
 --         fenghuo_db.adv_eva_amzn_sku_df
 -- 下游  : ad_ai_sig_ops_cal_timeline_df / Agent 决策（判例引用）
 -- 临时表: temp_ad_ai_sig_ops_cal_memory_df_xxx，每次先 drop 再 create（按天调度，前一天的临时表被当天任务自动清理）；
@@ -69,7 +69,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_memory_df_last_act_out as
           ,a.before_value, a.after_value, a.rn
           ,o.verdict, o.lift_orders_pct, o.delta_acos_pct
     from temp_ad_ai_sig_ops_cal_memory_df_last_act a
-    left join ad_ai_sig_ops_cal_outcome_df o
+    left join fenghuo_db.ad_ai_sig_ops_cal_outcome_df o
       on  o.ds = '${bizdate}'
      and o.action_id = a.action_id
      and o.win_days = 7
@@ -84,7 +84,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_memory_df_bid_up as
           ,o.action_id, o.action_date_site, o.verdict
           ,row_number() over (partition by concat_ws('|', o.tenant_id, o.profile_id, 'TARGET', o.entity_id)
                               order by o.action_date_site desc, o.action_id desc) as rn
-    from ad_ai_sig_ops_cal_outcome_df o
+    from fenghuo_db.ad_ai_sig_ops_cal_outcome_df o
     where o.ds = '${bizdate}'
       and o.win_days = 7
       and o.action_type = 'BID_UP'

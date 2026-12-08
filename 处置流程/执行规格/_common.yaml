@@ -57,10 +57,13 @@ size_multipliers:                            # 按处置倾向取值（处置层
   expand:  {expand: 1.3,  neutral: 1.0, shrink: 0.7}    # 放量步长系数
   observe: {expand: 1.3,  neutral: 1.0, shrink: 0.82}   # 观察期系数
 
-disposal_tendency:                           # 当天用哪一档：取第一个有值的
-  priority: [OPERATOR_MODE, EVENT_RESPONSE, INFERRED_MODE]
+disposal_tendency:                           # 当天用哪一档：取第一个有值的；未设模式时固定走 DEFAULT（平衡），不做生命周期/定位推断
+  priority: [OPERATOR_MODE, EVENT_RESPONSE, DEFAULT]
   mode_map: {冲量: expand, 清仓: expand, 平衡: neutral, 控本: shrink}
   event_response:                            # 平台默认，租户可覆盖
     PLATFORM_PROMO: {PRE: expand, DURING: null, POST: shrink}
+  # 本节是 kb_mode.disposal_tendency / kb_event_response / kb_disposal_tendency_param 的参数来源；
+  # 实际按 ASIN × 天的解析已下沉到信号层 S2-4，物化进 ads_goal_eff，这里不再被处置层运行时直接查询
+  # （见 [[广告策略引擎-信号层工程实践方案]] S2-4、[[广告策略引擎-处置层框架设计]] §3.4）。
 
 campaign_roles: [NORMAL, ISOLATE, LOWBID, HARVEST, TEST]   # 可扩展；只有系统创建的活动会有非 NORMAL 角色

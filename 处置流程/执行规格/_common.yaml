@@ -38,7 +38,7 @@ defaults:
     WORSENING:  {priority_boost: true}       # 恶化：正常推进，排序优先
     WEAKENING:  {block_expand: true}         # 转弱：放量类步骤暂停
 
-gates:                                       # 由方向倾向 t 推导（主方案 §4.3.3）
+gates:                                       # 由方向倾向 t 推导（策略引擎方案 §4.3.3）
   REVERSIBLE:   0.7 + 0.10 * tilt
   IRREVERSIBLE: 0.9 + 0.05 * tilt
   STRUCTURAL:   by_flow_entry                # 结构性动作由组合流程入口条件把关，初期仅建议

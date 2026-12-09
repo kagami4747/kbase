@@ -13,9 +13,13 @@
 --
 -- 字段映射（本表 ← AI智投配置）:
 --   tenant_id / asin   ← ods_fenghuo_ad_ai_host_asin_ds 的租户、父 ASIN
---   profile_id         ← ods_fenghuo_ad_ai_host_asin_ds 的广告账号配置ID；用于解析站点 marketplace_id
---                        （open_dw.dim_sit_shp_amazon_seller_sites_store_manager_df），供下游按站点精确匹配
---                        父子ASIN映射和广告表现（同一子ASIN在不同站点可能对应不同父ASIN）
+--   profile_id         ← ods_fenghuo_ad_ai_host_asin_ds 的广告账号配置ID（= marketplace_id + seller_id 的唯一键，
+--                        即"哪个站点下的哪家店铺"）。下游 ad_ai_sig_ops_goal_progress_df 直接拿它去匹配
+--                        adv_eva_amzn_sku_df / adv_eva_amzn_order_amt_all_df 自带的同名字段，按店铺精确匹配
+--                        父子ASIN映射和广告表现。**不能只按站点（marketplace_id）匹配**：同一站点下常有多个
+--                        店铺（profile_id），2026-12-09 实测子不语租户美国站下有 413 个不同 profile_id，
+--                        按站点匹配会把同租户同站点下别家店铺的数据混进来（已查到真实案例，见
+--                        ad_ai_sig_ops_goal_progress_df.sql 头注释）。
 --   mode               ← 固定 '平衡'；disposal_tendency / agent_note ← mode_conf 中"平衡"的档位和描述；tendency_origin = 'MODE'
 --   target_acos        ← target_type=ACOS：target_value/100；ROAS：1/target_value
 --   acos_cap           ← acos_max/100，可空（不设上限）
@@ -37,7 +41,7 @@ create table if not exists ad_ai_sig_ops_goal_asin_df
 (
  tenant_id             string comment '租户ID'
 ,asin                  string comment 'ASIN（现阶段为父 ASIN）'
-,profile_id            string comment '广告账号配置ID，用于解析站点（marketplace_id），下游按站点精确匹配父子ASIN映射和广告表现'
+,profile_id            string comment '广告账号配置ID（= marketplace_id + seller_id 唯一键），下游按它精确匹配父子ASIN映射和广告表现，不按站点匹配'
 ,mode                  string comment '冲量/平衡/控本/清仓/自定义，可空；只决定处置倾向，不调整目标数值'
 ,disposal_tendency     string comment '运营意图对应的处置倾向 expand/neutral/shrink，可空；预设模式由 mode_conf 映射得到，自定义由 Agent 解析 agent_note 得到'
 ,tendency_origin       string comment '处置倾向来源 MODE预设映射/AGENT自定义解析，可空'

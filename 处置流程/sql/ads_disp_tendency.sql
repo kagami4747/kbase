@@ -61,7 +61,7 @@ lifecycle 730
 --    事件的声明粒度是租户 × 站点，event_df 的 is_primary 按 (租户, profile, 日) 取一行，
 --    这里按 (租户, 站点) 关联，所以同一租户同一站点多个店铺时会命中多行，先按站点去重，
 --    避免把 ASIN 乘成多行。去重取 event_id 最小者仅为保证确定性，不代表业务优先级——
---    若同站点多店铺的事件确实不同，需要 ASIN 到 profile 的映射才能精确匹配（见运营目标数据模型设计 §5）。
+--    若同站点多店铺的事件确实不同，需要 ASIN 到 profile 的映射才能精确匹配，去重规则也应改为与 event_df 主事件一致的排序；待在处置层结合运营日历处理（处置层框架设计 §3.4）。
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ads_disp_tendency_ev;
 create table if not exists temp_ads_disp_tendency_ev as

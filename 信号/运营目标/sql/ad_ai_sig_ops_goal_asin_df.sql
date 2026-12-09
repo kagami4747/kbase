@@ -13,6 +13,9 @@
 --
 -- 字段映射（本表 ← AI智投配置）:
 --   tenant_id / asin   ← ods_fenghuo_ad_ai_host_asin_ds 的租户、父 ASIN
+--   profile_id         ← ods_fenghuo_ad_ai_host_asin_ds 的广告账号配置ID；用于解析站点 marketplace_id
+--                        （open_dw.dim_sit_shp_amazon_seller_sites_store_manager_df），供下游按站点精确匹配
+--                        父子ASIN映射和广告表现（同一子ASIN在不同站点可能对应不同父ASIN）
 --   mode               ← 固定 '平衡'；disposal_tendency / agent_note ← mode_conf 中"平衡"的档位和描述；tendency_origin = 'MODE'
 --   target_acos        ← target_type=ACOS：target_value/100；ROAS：1/target_value
 --   acos_cap           ← acos_max/100，可空（不设上限）
@@ -34,6 +37,7 @@ create table if not exists ad_ai_sig_ops_goal_asin_df
 (
  tenant_id             string comment '租户ID'
 ,asin                  string comment 'ASIN（现阶段为父 ASIN）'
+,profile_id            string comment '广告账号配置ID，用于解析站点（marketplace_id），下游按站点精确匹配父子ASIN映射和广告表现'
 ,mode                  string comment '冲量/平衡/控本/清仓/自定义，可空；只决定处置倾向，不调整目标数值'
 ,disposal_tendency     string comment '运营意图对应的处置倾向 expand/neutral/shrink，可空；预设模式由 mode_conf 映射得到，自定义由 Agent 解析 agent_note 得到'
 ,tendency_origin       string comment '处置倾向来源 MODE预设映射/AGENT自定义解析，可空'
@@ -68,6 +72,7 @@ create table if not exists temp_ad_ai_sig_ops_goal_asin_df_cur as
 select  /*+ mapjoin(k) */
         t.tenant_id
        ,t.asin
+       ,t.profile_id
        ,t.mode
        ,k.disposal_tendency                                                     as disposal_tendency
        ,'MODE'                                                                  as tendency_origin
@@ -86,13 +91,14 @@ select  /*+ mapjoin(k) */
        ,'AI_HOST_SYNC'                                                          as updated_by
        ,t.updated_at
 from (
-        select  x.tenant_id, x.asin, x.mode, x.target_acos, x.acos_cap, x.daily_budget_cap,
+        select  x.tenant_id, x.asin, x.profile_id, x.mode, x.target_acos, x.acos_cap, x.daily_budget_cap,
                 x.valid_from, x.valid_to, x.updated_at,
                 row_number() over (partition by x.tenant_id, x.asin
                                    order by x.gmt_modified desc, x.host_id desc) as rn
         from (
                 select  a.tenant_id
                        ,a.asin
+                       ,a.profile_id
                        ,'平衡'                                                  as mode
                        ,case when a.target_type = 'ACOS' then cast(a.target_value / 100 as double)
                              when a.target_type = 'ROAS' and a.target_value > 0 then cast(1 / a.target_value as double)
@@ -107,7 +113,7 @@ from (
                        ,coalesce(a.gmt_modified, a.gmt_create)                  as gmt_modified
                        ,a.host_id
                 from (
-                        select  host_id, tenant_id, asin, target_type, target_value, acos_max, daily_budget_max,
+                        select  host_id, tenant_id, asin, profile_id, target_type, target_value, acos_max, daily_budget_max,
                                 gmt_modified, gmt_create
                         from    fenghuo_db.ods_fenghuo_ad_ai_host_asin_ds
                         where   ds = '${bizdate}' and enabled = 1 and deleted = 0
@@ -148,7 +154,7 @@ where   t.rn = 1
 -- 步骤 2. 覆盖写入当天分区
 -- ---------------------------------------------------------------------------
 insert overwrite table ad_ai_sig_ops_goal_asin_df partition (ds = '${bizdate}')
-select  tenant_id, asin, mode, disposal_tendency, tendency_origin,
+select  tenant_id, asin, profile_id, mode, disposal_tendency, tendency_origin,
         target_acos, acos_cap, target_tacos, target_cvr,
         target_ad_spend, target_ad_orders, target_total_orders, daily_budget_cap,
         source, agent_note, valid_from, valid_to, updated_by, updated_at
@@ -178,11 +184,14 @@ from    temp_ad_ai_sig_ops_goal_asin_df_cur
 -- having count(distinct a.host_id) > 1
 -- ;
 --
--- -- 3) 关键字段缺失：目标 ACOS 为空会回落到类目平均 ACOS；档位为空说明 mode_conf 缺"平衡"；期望 0 行
+-- -- 3) 关键字段缺失：目标 ACOS 为空会回落到类目平均 ACOS；档位为空说明 mode_conf 缺"平衡"；
+-- --    profile_id 为空会导致下游解析不出站点，父子ASIN映射和广告表现按站点精确匹配失败；期望 0 行
 -- select tenant_id, asin,
---        case when target_acos is null then '目标ACOS为空' when disposal_tendency is null then 'mode_conf 缺少"平衡"行' end as problem
+--        case when target_acos is null then '目标ACOS为空'
+--             when disposal_tendency is null then 'mode_conf 缺少"平衡"行'
+--             when profile_id is null or profile_id = '' then 'profile_id为空，下游无法解析站点' end as problem
 -- from temp_ad_ai_sig_ops_goal_asin_df_cur
--- where target_acos is null or disposal_tendency is null
+-- where target_acos is null or disposal_tendency is null or profile_id is null or profile_id = ''
 -- ;
 --
 -- -- 4) 值域：目标/上限在 (0,1]，上限不低于目标，预算大于 0，valid_from 不晚于 valid_to；期望 0 行

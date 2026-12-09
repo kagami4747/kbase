@@ -13,7 +13,7 @@
 --         ad_ai_sig_ops_cal_event_df（运营日历，取当天主事件 is_primary=1）
 --         ads_sig_asin_prior（信号层 S2-2，ASIN 层先验，含 acos_base）
 --         dim_asin_lifecycle（取 marketplace_id，用于匹配事件）
--- 下游  : 诊断层 S3（join target_acos_eff）、处置层/在线决策服务（join 全部字段）、
+-- 下游  : 诊断层 S3（join target_acos_eff、acos_cap_eff）、处置层/在线决策服务（join 全部字段）、
 --         Agent（硬约束字段 + kb_mode.description + asin_goal.agent_note）
 -- 临时表: temp_ads_goal_eff_xxx，每次先 drop 再 create（按天调度，前一天的临时表被当天任务
 --         自动清理）；同名临时表不分区，并行回填多个 bizdate 会互相覆盖，回填请串行。
@@ -22,10 +22,15 @@
 --         确实配错了时，只在 asin_goal / kb_mode / kb_event_response 新增修正行，
 --         并只重刷被影响的那几天。
 --
--- 解析逻辑分两步，先定档、再乘系数（方案 §4.1.2.4）:
---   1) 定档：运营指定的模式（且在有效期内）> 事件响应 > 默认模式（平衡）决定 disposal_tendency
---      （[[广告策略引擎-处置层框架设计]] §3.4②）
---   2) 代入 kb_disposal_tendency_param，展开成处置层直接可用的 6 个执行参数
+-- 解析逻辑分三块（方案 §4.1.2.2、§4.1.2.4）:
+--   1) 目标 ACOS：运营填写的 target_acos 是最终值，直接使用，不再乘模式系数；
+--      运营没填才用系统默认（类目平均 ACOS × kb_mode.target_acos_mult）；
+--      最后被 acos_cap 截断（target_acos_eff = least(目标, 上限)）。
+--      target_acos_source 标明这个值是运营填的（OPERATOR）还是系统默认（MODE_DEFAULT），
+--      供运营后台和理由文案展示"当前目标从哪来"。
+--   2) 定档：运营指定的模式（且在有效期内）> 事件响应 > 默认模式（平衡）决定 disposal_tendency
+--      （[[广告策略引擎-处置层框架设计]] §3.4②）。模式只管这一步，不影响目标 ACOS 的取值（默认值除外）。
+--   3) 代入 kb_disposal_tendency_param，展开成处置层直接可用的 6 个执行参数
 -- 事件只在运营没有明确指定模式（且在有效期内）时才能覆盖处置倾向；
 -- 事件不改目标 ACOS 这个值，只改处置倾向（方案 §4.1.2.2、§4.1.2.3）。
 --
@@ -39,6 +44,8 @@
 --   · kb_mode（4~数十行）、kb_event_response（几行~几十行）、kb_disposal_tendency_param（3 行）
 --     全程 mapjoin。
 --   · 全程用 to_char/字符串比较日期，不混用 DATE/DATETIME（同 event_df.sql）。
+--   · asin_goal 同一 (tenant_id, asin) 有历史版本多行，必须先按有效期过滤并取一行再 join，
+--     否则会按版本数把 ASIN 乘成多行（分区校验 1 会报）。
 -- ============================================================================
 
 create table if not exists ads_goal_eff
@@ -46,7 +53,9 @@ create table if not exists ads_goal_eff
  tenant_id          string comment '租户ID'
 ,asin               string comment 'ASIN'
 ,mode               string comment '当天生效的模式（运营指定且在有效期内，否则默认平衡）'
-,target_acos_eff    double comment '当天生效的目标 ACOS，诊断层用它算高/低 ACOS 线'
+,target_acos_eff    double comment '当天生效的目标 ACOS，诊断层用它算高/低 ACOS 线；运营填写值直接使用，不填用系统默认，再被 acos_cap 截断'
+,target_acos_source string comment '目标 ACOS 来源 OPERATOR（运营填写）/MODE_DEFAULT（系统默认：类目平均 ACOS × 模式系数），用于展示和理由文案'
+,acos_cap_eff       double comment '当天生效的 ACOS 上限，可空（不设上限）；诊断层用它截断高 ACOS 线，Agent 当硬约束'
 ,budget_cap         double comment '预算上限，已和风控取最严'
 ,disposal_tendency  string comment '当天的处置倾向 expand/neutral/shrink'
 ,tendency_source    string comment '处置倾向来源 OPERATOR_MODE/EVENT_RESPONSE/DEFAULT，用于理由文案和回放校准'
@@ -66,20 +75,23 @@ lifecycle 730
 
 
 -- ---------------------------------------------------------------------------
--- 1. asin_goal 当天有效覆盖
---    asin_goal 一行是一组覆盖（模式 + 目标 ACOS），valid_from/valid_to 对整行生效/过期，
---    不是只管 target_acos_override（这是和早期版本的区别，见本任务 g_eff 的历史教训）。
+-- 1. asin_goal 当天有效设定
+--    asin_goal 一行是运营的一组设定（模式 + 目标 ACOS + ACOS 上限 + 预算上限），
+--    valid_from/valid_to 对整行生效/过期：过期行整行不参与，不会留下残余字段。
+--    同一 (tenant_id, asin) 当天命中多行（违反配置约束 1）时，取 valid_from 更晚、updated_at 更晚的一行。
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ads_goal_eff_g;
 create table if not exists temp_ads_goal_eff_g as
-select  tenant_id, asin, target_acos_base, daily_budget_cap,
-        case when '${bizdate}' between to_char(to_date(nvl(valid_from,'1970-01-01'),'yyyy-mm-dd'),'yyyymmdd')
-                                   and to_char(to_date(nvl(valid_to  ,'99991231'),'yyyy-mm-dd'),'yyyymmdd')
-             then mode end                  as mode_eff,
-        case when '${bizdate}' between to_char(to_date(nvl(valid_from,'1970-01-01'),'yyyy-mm-dd'),'yyyymmdd')
-                                   and to_char(to_date(nvl(valid_to  ,'99991231'),'yyyy-mm-dd'),'yyyymmdd')
-             then target_acos_override end  as target_acos_override_eff
-from    asin_goal
+select  tenant_id, asin, mode as mode_eff, target_acos, acos_cap, daily_budget_cap
+from (
+        select  tenant_id, asin, mode, target_acos, acos_cap, daily_budget_cap,
+                row_number() over (partition by tenant_id, asin
+                                   order by nvl(valid_from,'1970-01-01') desc, updated_at desc) as rn
+        from    asin_goal
+        where   '${bizdate}' between to_char(to_date(nvl(valid_from,'1970-01-01'),'yyyy-mm-dd'),'yyyymmdd')
+                                 and to_char(to_date(nvl(valid_to  ,'9999-12-31'),'yyyy-mm-dd'),'yyyymmdd')
+     ) t
+where   rn = 1
 ;
 
 
@@ -111,10 +123,13 @@ create table if not exists temp_ads_goal_eff_resolved as
 select  /*+ mapjoin(km_t, km_a) */
         s.tenant_id, s.asin,
         coalesce(g.mode_eff, '${default_mode}')                                           as mode,
-        -- 基础目标 ACOS：运营设定优先（且在有效期内），否则用模式默认系数 × 类目平均 ACOS
-        coalesce(g.target_acos_override_eff,
-                 coalesce(g.target_acos_base, s.acos_base)
-                 * coalesce(km_t.target_acos_mult, km_a.target_acos_mult))                as target_acos_eff,
+        -- 目标 ACOS：运营填写的是最终值，直接使用，不乘模式系数；
+        -- 没填才用系统默认（类目平均 ACOS × 模式默认系数）；最后被 ACOS 上限截断，保证 目标 <= 上限
+        least(coalesce(g.target_acos,
+                       s.acos_base * coalesce(km_t.target_acos_mult, km_a.target_acos_mult)),
+              coalesce(g.acos_cap, 1e18))                                                 as target_acos_eff,
+        case when g.target_acos is not null then 'OPERATOR' else 'MODE_DEFAULT' end       as target_acos_source,
+        g.acos_cap                                                                        as acos_cap_eff,
         least(coalesce(g.daily_budget_cap, 1e18), ${risk_budget_cap})                     as budget_cap,
         -- 处置倾向：运营指定模式（且在有效期内）> 事件响应 > 默认（平衡=中性档）
         -- 方案 §4.1.2.4、处置层框架设计 §3.4②
@@ -147,7 +162,7 @@ where   s.dt = '${bizdate}'
 -- ---------------------------------------------------------------------------
 insert overwrite table ads_goal_eff partition (dt = '${bizdate}')
 select  /*+ mapjoin(tp) */
-        r.tenant_id, r.asin, r.mode, r.target_acos_eff, r.budget_cap,
+        r.tenant_id, r.asin, r.mode, r.target_acos_eff, r.target_acos_source, r.acos_cap_eff, r.budget_cap,
         r.disposal_tendency, r.tendency_source, r.event_id, r.enable_flows,
         tp.gate_reversible, tp.gate_irreversible, tp.shrink_step_mult,
         tp.expand_step_mult, tp.observe_mult, tp.arbitration_pref
@@ -187,6 +202,17 @@ join    kb_disposal_tendency_param tp
 -- select tenant_id, asin, target_acos_eff from ads_goal_eff
 -- where dt = '${bizdate}' and (target_acos_eff <= 0 or target_acos_eff > 1)
 -- ;
+--
+-- -- 6) 目标 ACOS 来源分布：MODE_DEFAULT 占比高说明大部分 ASIN 运营没填目标，在用系统默认值，
+-- --    可作为推动运营补填目标的依据；不代表任务错误
+-- select target_acos_source, count(1) n from ads_goal_eff where dt = '${bizdate}' group by target_acos_source
+-- ;
+--
+-- -- 7) 目标被 ACOS 上限截断：目标 ACOS 等于上限，通常是运营填的上限低于目标（asin_goal 自检 4）
+-- --    或系统默认目标高于运营设的上限，提醒运营确认；期望很少
+-- select tenant_id, asin, target_acos_eff, acos_cap_eff, target_acos_source from ads_goal_eff
+-- where dt = '${bizdate}' and acos_cap_eff is not null and target_acos_eff = acos_cap_eff
+-- ;
 -- ============================================================================
 
 
@@ -194,13 +220,15 @@ join    kb_disposal_tendency_param tp
 -- 消费端读取方式（本文件不含，诊断层/处置层按 tenant_id, asin, dt 直接 join）
 -- ============================================================================
 -- 诊断层 S3：
---   select tenant_id, asin, target_acos_eff
+--   select tenant_id, asin, target_acos_eff, acos_cap_eff
 --   from ads_goal_eff where dt = '${bizdate}'
 --   ;
---   只读 target_acos_eff，算高/低 ACOS 线（方案 §4.1.2.3），不读处置倾向相关字段。
+--   只读 target_acos_eff、acos_cap_eff：算高/低 ACOS 线（高线 = min(目标 × 系数, 上限)，方案 §4.1.2.3），
+--   不读处置倾向相关字段。
 --
 -- 处置层 / 在线决策服务：
---   select tenant_id, asin, mode, budget_cap, disposal_tendency, tendency_source,
+--   select tenant_id, asin, mode, target_acos_eff, target_acos_source, acos_cap_eff, budget_cap,
+--          disposal_tendency, tendency_source,
 --          event_id, enable_flows, gate_reversible, gate_irreversible,
 --          shrink_step_mult, expand_step_mult, observe_mult, arbitration_pref
 --   from ads_goal_eff where dt = '${bizdate}'

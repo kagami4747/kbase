@@ -8,13 +8,15 @@
 --         区别是这里的默认值也是一行数据（tenant_id='ALL'），不是写死在任务代码里。
 --         设计见 [[广告策略引擎方案]] §4.1.2.1、[[运营目标数据模型设计]] §3.2。
 -- 上游  : 策略专家维护 ALL 行；租户覆盖行经业务确认后写入。
--- 下游  : ads_goal_eff（S2-4 解析，决定 target_acos_eff、disposal_tendency）
+-- 下游  : ads_goal_eff（S2-4 解析，决定 disposal_tendency；target_acos_eff 只在运营没填目标 ACOS 时才用到本表系数）
 --         description 字段额外下发给 Agent 路径（不进入 ads_goal_eff）。
 -- 维护  : 人工维护，不分区、不由日任务生成。
 -- 变更  : 新增一行并把旧行的有效期结束（本表不设 valid_from/valid_to，直接改 version
 --         并走打法发布流程；4 个模式 × 租户数的行数规模很小，不需要版本化查询）。
 -- 字段含义:
---   target_acos_mult   目标 ACOS 相对基准的系数：冲量 ×1.3、平衡 ×1、控本 ×0.8、清仓 ×1.5
+--   target_acos_mult   **仅用于系统默认目标 ACOS**：运营没填 asin_goal.target_acos 时，
+--                      默认目标 = 类目平均 ACOS × 本系数（冲量 ×1.3、平衡 ×1、控本 ×0.8、清仓 ×1.5）；
+--                      运营填了目标 ACOS 就是最终值，不再乘本系数，改模式也不会改变已填的目标
 --   disposal_tendency  处置倾向档位 expand/neutral/shrink，取值定义见
 --                      处置流程/执行规格/_common.yaml 的 disposal_tendency.mode_map：
 --                      {冲量: expand, 清仓: expand, 平衡: neutral, 控本: shrink}
@@ -29,7 +31,7 @@ create table if not exists kb_mode
 (
  tenant_id          string comment '租户ID，ALL=策略专家维护的平台默认，具体租户ID=该租户覆盖'
 ,mode               string comment '冲量/平衡/控本/清仓'
-,target_acos_mult   double comment '目标 ACOS 相对基准的系数'
+,target_acos_mult   double comment '系统默认目标 ACOS 的模式系数（默认目标 = 类目平均 ACOS × 本系数），仅运营没填目标 ACOS 时使用，运营填写值不再相乘'
 ,disposal_tendency  string comment '处置倾向档位 expand/neutral/shrink'
 ,description        string comment '模式的业务描述文本，只传给走 Agent 路径的对象，确定性处置流程不读取'
 ,version            int    comment '版本号，变更走打法发布流程'

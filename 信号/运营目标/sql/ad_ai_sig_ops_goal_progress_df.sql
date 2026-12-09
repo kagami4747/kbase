@@ -12,8 +12,11 @@
 --   AD_SPEND AROUND 日均广告花费，超花/欠花两侧都标   AD_ORDERS HIGHER 日均广告订单   TOTAL_ORDERS HIGHER 日均总订单（暂按 units）
 -- 状态 status（只描述偏离方向）:
 --   ABOVE/BELOW 偏离超过容差；ON_TARGET 容差内；NO_DATA 分母为 0；NO_TARGET 仅 ACOS 只设了上限；INSUFFICIENT 窗口天数不足
--- 窗口: 终点 ${end}（避开归因延迟）；起点 = max(终点往前 goal_progress_days 天, valid_from)；日均用日历天数做分母
--- 参数（kb_param）: goal_progress_days 默认 7，goal_progress_min_days 默认 3，goal_progress_tol 默认 0.1
+-- 窗口: 终点 = bizdate - 2 天（避开归因延迟，内联计算，不单设调度参数；2 对应 attr_lag_days 默认值，
+--       若该值在别处调整，本表需手动同步）；起点 = max(终点往前 7 天, valid_from)；日均用日历天数做分母
+-- 参数: 窗口天数 7、最少有效天数 3、偏离容差 0.1 直接写死在 SQL 里，不走调度参数、不接 kb_param（现无跨租户差异化需求；
+--       需要可配置时再接入 ads_sig_param_eff，参照信号层 S0 的解析方式）
+-- 调度参数：只需要 bizdate 一个
 -- ============================================================================
 
 create table if not exists ad_ai_sig_ops_goal_progress_df
@@ -46,16 +49,16 @@ drop table if exists temp_ad_ai_sig_ops_goal_progress_df_win;
 create table if not exists temp_ad_ai_sig_ops_goal_progress_df_win as
 select  tenant_id, asin,
         target_acos, acos_cap, target_tacos, target_cvr, target_ad_spend, target_ad_orders, target_total_orders,
-        window_start, '${end}' as window_end,
-        greatest(datediff(to_date('${end}','yyyymmdd'), to_date(window_start,'yyyymmdd'), 'dd') + 1, 0) as window_days
+        window_start, (to_char(dateadd(to_date('${bizdate}','yyyymmdd'), -2, 'dd'), 'yyyymmdd')) as window_end,
+        greatest(datediff(to_date((to_char(dateadd(to_date('${bizdate}','yyyymmdd'), -2, 'dd'), 'yyyymmdd')),'yyyymmdd'), to_date(window_start,'yyyymmdd'), 'dd') + 1, 0) as window_days
 from (
         select  tenant_id, asin,
                 target_acos, acos_cap, target_tacos, target_cvr, target_ad_spend, target_ad_orders, target_total_orders,
                 greatest(
-                    to_char(dateadd(to_date('${end}','yyyymmdd'), -(${goal_progress_days} - 1), 'dd'), 'yyyymmdd'),
+                    to_char(dateadd(to_date((to_char(dateadd(to_date('${bizdate}','yyyymmdd'), -2, 'dd'), 'yyyymmdd')),'yyyymmdd'), -(7 - 1), 'dd'), 'yyyymmdd'),
                     nvl(to_char(to_date(valid_from,'yyyy-mm-dd'), 'yyyymmdd'), '19700101')
                 ) as window_start
-        from    ad_ai_sig_ops_goal_asin_df
+        from    fenghuo_db.ad_ai_sig_ops_goal_asin_df
         where   ds = '${bizdate}'
           and  (target_acos is not null or acos_cap is not null or target_tacos is not null or target_cvr is not null
                 or target_ad_spend is not null or target_ad_orders is not null or target_total_orders is not null)
@@ -74,8 +77,8 @@ select  w.tenant_id, w.asin,
 from    temp_ad_ai_sig_ops_goal_progress_df_win w
 inner join dwd_ad_obj_perf_di p
   on    p.tenant_id = w.tenant_id and p.asin = w.asin
-where   p.dt >= to_char(dateadd(to_date('${end}','yyyymmdd'), -(${goal_progress_days} - 1), 'dd'), 'yyyymmdd')
-  and   p.dt <= '${end}'
+where   p.dt >= to_char(dateadd(to_date((to_char(dateadd(to_date('${bizdate}','yyyymmdd'), -2, 'dd'), 'yyyymmdd')),'yyyymmdd'), -(7 - 1), 'dd'), 'yyyymmdd')
+  and   p.dt <= (to_char(dateadd(to_date('${bizdate}','yyyymmdd'), -2, 'dd'), 'yyyymmdd'))
   and   p.dt >= w.window_start and p.dt <= w.window_end
   and   p.obj_type in ('KEYWORD', 'TARGET', 'AUTO_TARGET')
 group by w.tenant_id, w.asin
@@ -92,8 +95,8 @@ select  w.tenant_id, w.asin, sum(d.units) as total_units, sum(d.sales) as total_
 from    temp_ad_ai_sig_ops_goal_progress_df_win w
 inner join dws_asin_sales_di d
   on    d.tenant_id = w.tenant_id and d.asin = w.asin
-where   d.dt >= to_char(dateadd(to_date('${end}','yyyymmdd'), -(${goal_progress_days} - 1), 'dd'), 'yyyymmdd')
-  and   d.dt <= '${end}'
+where   d.dt >= to_char(dateadd(to_date((to_char(dateadd(to_date('${bizdate}','yyyymmdd'), -2, 'dd'), 'yyyymmdd')),'yyyymmdd'), -(7 - 1), 'dd'), 'yyyymmdd')
+  and   d.dt <= (to_char(dateadd(to_date('${bizdate}','yyyymmdd'), -2, 'dd'), 'yyyymmdd'))
   and   d.dt >= w.window_start and d.dt <= w.window_end
 group by w.tenant_id, w.asin
 ;
@@ -105,7 +108,9 @@ group by w.tenant_id, w.asin
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_goal_progress_df_act;
 create table if not exists temp_ad_ai_sig_ops_goal_progress_df_act as
-select  w.*,
+select  w.tenant_id, w.asin,
+        w.target_acos, w.acos_cap, w.target_tacos, w.target_cvr, w.target_ad_spend, w.target_ad_orders, w.target_total_orders,
+        w.window_start, w.window_end, w.window_days,
         cast(a.cost    / nullif(a.ad_sales, 0)     as double) as acos_actual,
         cast(a.cost    / nullif(s.total_sales, 0)  as double) as tacos_actual,
         cast(a.orders  / nullif(a.clicks, 0)       as double) as cvr_actual,
@@ -127,10 +132,10 @@ select tenant_id, asin, 'ACOS' as metric, 'LOWER' as direction,
        target_acos as target_value, acos_actual as actual_value,
        acos_actual / target_acos as ratio,
        case when target_acos is null                                         then 'NO_TARGET'
-            when window_days < ${goal_progress_min_days}                     then 'INSUFFICIENT'
+            when window_days < 3                     then 'INSUFFICIENT'
             when acos_actual is null                                         then 'NO_DATA'
-            when acos_actual > target_acos * (1 + ${goal_progress_tol})      then 'ABOVE'
-            when acos_actual < target_acos * (1 - ${goal_progress_tol})      then 'BELOW'
+            when acos_actual > target_acos * (1 + 0.1)      then 'ABOVE'
+            when acos_actual < target_acos * (1 - 0.1)      then 'BELOW'
             else 'ON_TARGET' end as status,
        acos_cap as limit_value,
        case when acos_cap is not null and acos_actual is not null
@@ -142,10 +147,10 @@ where  target_acos is not null or acos_cap is not null
 union all
 select tenant_id, asin, 'TACOS', 'LOWER', target_tacos, tacos_actual,
        tacos_actual / target_tacos,
-       case when window_days < ${goal_progress_min_days}                      then 'INSUFFICIENT'
+       case when window_days < 3                      then 'INSUFFICIENT'
             when tacos_actual is null                                         then 'NO_DATA'
-            when tacos_actual > target_tacos * (1 + ${goal_progress_tol}) then 'ABOVE'
-            when tacos_actual < target_tacos * (1 - ${goal_progress_tol}) then 'BELOW'
+            when tacos_actual > target_tacos * (1 + 0.1) then 'ABOVE'
+            when tacos_actual < target_tacos * (1 - 0.1) then 'BELOW'
             else 'ON_TARGET' end,
        cast(null as double), cast(null as int), window_start, window_end, window_days
 from   temp_ad_ai_sig_ops_goal_progress_df_act
@@ -154,10 +159,10 @@ where  target_tacos is not null
 union all
 select tenant_id, asin, 'CVR', 'HIGHER', target_cvr, cvr_actual,
        cvr_actual / target_cvr,
-       case when window_days < ${goal_progress_min_days}                    then 'INSUFFICIENT'
+       case when window_days < 3                    then 'INSUFFICIENT'
             when cvr_actual is null                                         then 'NO_DATA'
-            when cvr_actual > target_cvr * (1 + ${goal_progress_tol})   then 'ABOVE'
-            when cvr_actual < target_cvr * (1 - ${goal_progress_tol})   then 'BELOW'
+            when cvr_actual > target_cvr * (1 + 0.1)   then 'ABOVE'
+            when cvr_actual < target_cvr * (1 - 0.1)   then 'BELOW'
             else 'ON_TARGET' end,
        cast(null as double), cast(null as int), window_start, window_end, window_days
 from   temp_ad_ai_sig_ops_goal_progress_df_act
@@ -166,10 +171,10 @@ where  target_cvr is not null
 union all
 select tenant_id, asin, 'AD_SPEND', 'AROUND', target_ad_spend, ad_spend_daily,
        ad_spend_daily / target_ad_spend,
-       case when window_days < ${goal_progress_min_days}                         then 'INSUFFICIENT'
+       case when window_days < 3                         then 'INSUFFICIENT'
             when ad_spend_daily is null                                          then 'NO_DATA'
-            when ad_spend_daily > target_ad_spend * (1 + ${goal_progress_tol}) then 'ABOVE'
-            when ad_spend_daily < target_ad_spend * (1 - ${goal_progress_tol}) then 'BELOW'
+            when ad_spend_daily > target_ad_spend * (1 + 0.1) then 'ABOVE'
+            when ad_spend_daily < target_ad_spend * (1 - 0.1) then 'BELOW'
             else 'ON_TARGET' end,
        cast(null as double), cast(null as int), window_start, window_end, window_days
 from   temp_ad_ai_sig_ops_goal_progress_df_act
@@ -178,10 +183,10 @@ where  target_ad_spend is not null
 union all
 select tenant_id, asin, 'AD_ORDERS', 'HIGHER', target_ad_orders, ad_orders_daily,
        ad_orders_daily / target_ad_orders,
-       case when window_days < ${goal_progress_min_days}                           then 'INSUFFICIENT'
+       case when window_days < 3                           then 'INSUFFICIENT'
             when ad_orders_daily is null                                           then 'NO_DATA'
-            when ad_orders_daily > target_ad_orders * (1 + ${goal_progress_tol}) then 'ABOVE'
-            when ad_orders_daily < target_ad_orders * (1 - ${goal_progress_tol}) then 'BELOW'
+            when ad_orders_daily > target_ad_orders * (1 + 0.1) then 'ABOVE'
+            when ad_orders_daily < target_ad_orders * (1 - 0.1) then 'BELOW'
             else 'ON_TARGET' end,
        cast(null as double), cast(null as int), window_start, window_end, window_days
 from   temp_ad_ai_sig_ops_goal_progress_df_act
@@ -190,10 +195,10 @@ where  target_ad_orders is not null
 union all
 select tenant_id, asin, 'TOTAL_ORDERS', 'HIGHER', target_total_orders, total_orders_daily,
        total_orders_daily / target_total_orders,
-       case when window_days < ${goal_progress_min_days}                                 then 'INSUFFICIENT'
+       case when window_days < 3                                 then 'INSUFFICIENT'
             when total_orders_daily is null                                              then 'NO_DATA'
-            when total_orders_daily > target_total_orders * (1 + ${goal_progress_tol}) then 'ABOVE'
-            when total_orders_daily < target_total_orders * (1 - ${goal_progress_tol}) then 'BELOW'
+            when total_orders_daily > target_total_orders * (1 + 0.1) then 'ABOVE'
+            when total_orders_daily < target_total_orders * (1 - 0.1) then 'BELOW'
             else 'ON_TARGET' end,
        cast(null as double), cast(null as int), window_start, window_end, window_days
 from   temp_ad_ai_sig_ops_goal_progress_df_act
@@ -211,7 +216,7 @@ where  target_total_orders is not null
 --
 -- -- 2) ad_ai_sig_ops_goal_asin_df 里填了目标 ACOS 或 ACOS 上限的 ASIN，都应有一行 ACOS 进度；期望 0 行
 -- select e.tenant_id, e.asin
--- from ad_ai_sig_ops_goal_asin_df e
+-- from fenghuo_db.ad_ai_sig_ops_goal_asin_df e
 -- left join ad_ai_sig_ops_goal_progress_df p
 --   on  p.ds = '${bizdate}' and p.tenant_id = e.tenant_id and p.asin = e.asin and p.metric = 'ACOS'
 -- where e.ds = '${bizdate}' and (e.target_acos is not null or e.acos_cap is not null) and p.asin is null
@@ -224,7 +229,7 @@ where  target_total_orders is not null
 --
 -- -- 4) 进度目标一致性：ad_ai_sig_ops_goal_asin_df 里填了目标 TACOS 的行数应等于进度表里 TACOS 行数；
 -- --    差异大说明本任务的窗口过滤或展开有遗漏
--- select 'TACOS' as metric, count(1) n from ad_ai_sig_ops_goal_asin_df where ds = '${bizdate}' and target_tacos is not null
+-- select 'TACOS' as metric, count(1) n from fenghuo_db.ad_ai_sig_ops_goal_asin_df where ds = '${bizdate}' and target_tacos is not null
 -- union all select 'TACOS(progress)', count(1) from ad_ai_sig_ops_goal_progress_df where ds = '${bizdate}' and metric = 'TACOS'
 -- ;
 -- ============================================================================

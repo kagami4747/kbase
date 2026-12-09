@@ -109,12 +109,12 @@ from (
                 from (
                         select  host_id, tenant_id, asin, target_type, target_value, acos_max, daily_budget_max,
                                 gmt_modified, gmt_create
-                        from    ods_fenghuo_ad_ai_host_asin_ds
+                        from    fenghuo_db.ods_fenghuo_ad_ai_host_asin_ds
                         where   ds = '${bizdate}' and enabled = 1 and deleted = 0
                      ) a
                 inner join (
                         select  id, end_date
-                        from    ods_fenghuo_ad_ai_host_config_ds
+                        from    fenghuo_db.ods_fenghuo_ad_ai_host_config_ds
                         where   ds = '${bizdate}' and enabled = '1' and deleted = '0'
                           and   (host_type = 'ASIN' or host_type is null)
                           and   (end_date is null
@@ -123,7 +123,7 @@ from (
                   on    a.host_id = cast(c.id as bigint)
                 inner join (
                         select  host_id, asin
-                        from    ods_fenghuo_ad_ai_host_asin_relate_ds
+                        from    fenghuo_db.ods_fenghuo_ad_ai_host_asin_relate_ds
                         where   ds = '${bizdate}' and enabled = 1 and deleted = 0
                         group by host_id, asin
                      ) r
@@ -133,7 +133,7 @@ from (
         where   x.valid_from <= to_char(to_date('${bizdate}', 'yyyymmdd'), 'yyyy-mm-dd')
           and   (x.valid_to is null or x.valid_to >= to_char(to_date('${bizdate}', 'yyyymmdd'), 'yyyy-mm-dd'))
      ) t
-left join ad_ai_sig_ops_goal_mode_conf k
+left join fenghuo_db.ad_ai_sig_ops_goal_mode_conf k
   on    t.mode = k.mode
 where   t.rn = 1
 ;
@@ -168,8 +168,8 @@ from    temp_ad_ai_sig_ops_goal_asin_df_cur
 --
 -- -- 2) 同一父ASIN 被多个托管组配置（取了 gmt_modified 最新一条）；期望 0 行，非 0 需人工确认以哪个为准
 -- select a.tenant_id, a.asin, count(distinct a.host_id) as hosts
--- from ods_fenghuo_ad_ai_host_asin_ds a
--- inner join ods_fenghuo_ad_ai_host_config_ds c
+-- from fenghuo_db.ods_fenghuo_ad_ai_host_asin_ds a
+-- inner join fenghuo_db.ods_fenghuo_ad_ai_host_config_ds c
 --   on a.host_id = cast(c.id as bigint) and c.ds = a.ds
 -- where a.ds = '${bizdate}' and a.enabled = 1 and a.deleted = 0
 --   and c.enabled = '1' and c.deleted = '0' and (c.host_type = 'ASIN' or c.host_type is null)
@@ -205,7 +205,7 @@ from    temp_ad_ai_sig_ops_goal_asin_df_cur
 -- -- 6) 模式与处置倾向一致：mode 在枚举内；mode 非空时档位非空且与 mode_conf 一致；期望 0 行
 -- select g.tenant_id, g.asin, g.mode, g.disposal_tendency, g.tendency_origin
 -- from ad_ai_sig_ops_goal_asin_df g
--- left join ad_ai_sig_ops_goal_mode_conf k on k.mode = g.mode
+-- left join fenghuo_db.ad_ai_sig_ops_goal_mode_conf k on k.mode = g.mode
 -- where g.ds = '${bizdate}' and g.mode is not null
 --   and (g.mode not in ('冲量','平衡','控本','清仓','自定义')
 --        or g.disposal_tendency is null or g.tendency_origin is null

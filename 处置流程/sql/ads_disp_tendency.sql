@@ -47,10 +47,10 @@ from (
                 coalesce(rt.disposal_tendency, ra.disposal_tendency) as disposal_tendency,
                 coalesce(rt.enable_flows,      ra.enable_flows)      as enable_flows,
                 row_number() over (partition by e.tenant_id, e.marketplace_id order by e.event_id) as rn
-        from    ad_ai_sig_ops_cal_event_df e
-        left join kb_event_response rt
+        from    fenghuo_db.ad_ai_sig_ops_cal_event_df e
+        left join fenghuo_db.kb_event_response rt
           on    rt.tenant_id = e.tenant_id and rt.event_type = e.event_type and rt.event_phase = e.phase
-        left join kb_event_response ra
+        left join fenghuo_db.kb_event_response ra
           on    ra.tenant_id = 'ALL'      and ra.event_type = e.event_type and ra.event_phase = e.phase
         where   e.ds = '${bizdate}' and e.is_primary = 1 and e.marketplace_id <> ''
      ) t
@@ -75,11 +75,11 @@ select  /*+ mapjoin(tp) */
         tp.gate_reversible, tp.gate_irreversible, tp.shrink_step_mult,
         tp.expand_step_mult, tp.observe_mult, tp.arbitration_pref
 from    dim_asin_lifecycle a
-left join ad_ai_sig_ops_goal_asin_df g
+left join fenghuo_db.ad_ai_sig_ops_goal_asin_df g
   on    g.ds = '${bizdate}' and g.tenant_id = a.tenant_id and g.asin = a.asin
 left join temp_ads_disp_tendency_ev ev
   on    ev.tenant_id = a.tenant_id and ev.marketplace_id = a.marketplace_id
-inner join kb_disposal_tendency_param tp
+inner join fenghuo_db.kb_disposal_tendency_param tp
   on    tp.tendency = coalesce(g.disposal_tendency, ev.disposal_tendency, '${default_tendency}')
 where   a.dt = '${bizdate}'
 ;
@@ -102,7 +102,7 @@ where   a.dt = '${bizdate}'
 -- -- 3) 三档参数展开丢行：处置倾向取值越界（含运营意图写入了非法档位）；期望 0 行
 -- select a.tenant_id, a.asin, coalesce(g.disposal_tendency, '?') as tendency
 -- from dim_asin_lifecycle a
--- left join ad_ai_sig_ops_goal_asin_df g on g.ds = '${bizdate}' and g.tenant_id = a.tenant_id and g.asin = a.asin
+-- left join fenghuo_db.ad_ai_sig_ops_goal_asin_df g on g.ds = '${bizdate}' and g.tenant_id = a.tenant_id and g.asin = a.asin
 -- where a.dt = '${bizdate}'
 --   and g.disposal_tendency is not null and g.disposal_tendency not in ('expand','neutral','shrink')
 -- ;

@@ -11,6 +11,9 @@
 -- 下游  : ads_goal_eff（S2-4 解析，决定 disposal_tendency；target_acos_eff 只在运营没填目标 ACOS 时才用到本表系数）
 --         description 字段额外下发给 Agent 路径（不进入 ads_goal_eff）。
 -- 维护  : 人工维护，不分区、不由日任务生成。
+--         **不需要按租户进出场跑批**：本表只存"平台默认(ALL) + 少量租户覆盖行"，不是每个租户一份。
+--         新租户没有覆盖行，S2-4 自动回落到 ALL 默认行；老租户离开后遗留的覆盖行不会被 join 到
+--         （S2-4 以 ads_sig_asin_prior 为驱动表），无副作用，可按自检 4 低频清理。
 -- 变更  : 新增一行并把旧行的有效期结束（本表不设 valid_from/valid_to，直接改 version
 --         并走打法发布流程；4 个模式 × 租户数的行数规模很小，不需要版本化查询）。
 -- 字段含义:
@@ -72,5 +75,13 @@ lifecycle 3650
 -- -- 3) disposal_tendency 取值越界；期望 0 行
 -- select tenant_id, mode, disposal_tendency from kb_mode
 -- where disposal_tendency not in ('expand','neutral','shrink')
+-- ;
+--
+-- -- 4) 孤儿覆盖行（可选，低频清理，不影响计算）：租户覆盖行对应的租户当前已不在信号层先验表里
+-- select k.tenant_id, k.mode
+-- from kb_mode k
+-- left join (select distinct tenant_id from ads_sig_asin_prior where dt = '${bizdate}') t
+--   on t.tenant_id = k.tenant_id
+-- where k.tenant_id <> 'ALL' and t.tenant_id is null
 -- ;
 -- ============================================================================

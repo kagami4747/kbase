@@ -62,8 +62,8 @@ disposal_tendency:                           # 当天用哪一档：取第一个
   mode_map: {冲量: expand, 清仓: expand, 平衡: neutral, 控本: shrink}
   event_response:                            # 平台默认，租户可覆盖
     PLATFORM_PROMO: {PRE: expand, DURING: null, POST: shrink}
-  # 本节是 kb_mode.disposal_tendency（产品页面配置维表，保存 asin_goal 时带出）/ kb_event_response /
-  # kb_disposal_tendency_param 的参数来源；运营选"自定义"时没有预设映射，档位由 Agent 解析目标描述后写入 asin_goal。
+  # 本节是 ad_ai_sig_ops_goal_mode_conf.disposal_tendency（产品页面配置维表，保存 ad_ai_sig_ops_goal_asin_df 时带出）/ kb_event_response /
+  # kb_disposal_tendency_param 的参数来源；运营选"自定义"时没有预设映射，档位由 Agent 解析目标描述后写入 ad_ai_sig_ops_goal_asin_df。
   # 实际按 ASIN × 天的定档（运营意图 > 事件响应 > 默认）和三档参数展开由处置层 ads_disp_tendency 物化
   # （处置流程/sql/ads_disp_tendency.sql），这里不再被处置层运行时直接查询
   # （见 [[广告策略引擎-处置层框架设计]] §3.4、[[运营目标数据模型设计]]）。

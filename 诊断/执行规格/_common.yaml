@@ -37,7 +37,7 @@ baseline:                                # 类目 × 生命周期基线，见信
   ctr_auto: ctr_base_auto                # 自动广告口径基线（只含 ref_auto_groups 定向组），PD_ATTR_01、PD_CONV_01 使用
   cvr_auto: cvr_base_auto
 ref_auto_groups: ${ref_auto_groups}      # 商品层诊断可比口径统计的自动广告定向组，默认 [CLOSE_MATCH, LOOSE_MATCH]（紧密匹配、宽泛匹配）；SUBSTITUTES、COMPLEMENTS 不计入
-target_acos: goal.target_acos_eff        # 目标进入诊断的入口：运营填写的 target_acos（没填用类目平均 ACOS）再被 acos_cap 截断，在信号层 S3 取（ads_goal_eff 是稀疏快照，LEFT JOIN）
+target_acos: goal.target_acos_eff        # 目标进入诊断的入口：运营填写的 target_acos（没填用类目平均 ACOS）再被 acos_cap 截断，在信号层 S3 取（ad_ai_sig_ops_goal_eff_df 是稀疏快照，LEFT JOIN）
 trend:                                   # 趋势判断（诊断目录索引"趋势判断"）
   apply_to: [AD_PERF_02, AD_PERF_04, AD_PERF_03]
   metric: ACOS_ATTAINMENT                # 每周 实际订单 ÷ (花费 / (目标ACOS × 客单价))；目标 ACOS 固定取当前值

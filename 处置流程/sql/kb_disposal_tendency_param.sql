@@ -1,25 +1,13 @@
 -- ============================================================================
 -- 表名  : kb_disposal_tendency_param
 -- 中文名: 处置层-处置倾向参数
--- 粒度  : 固定 3 行，一行一档（放量/中性/收缩，字段里用 expand/neutral/shrink）
--- 定位  : 知识库"打法"形态，全局唯一（不按租户覆盖——三档背后是处置层统一的动作
---         门槛/步长/观察期/仲裁偏好设计，不随租户变化）；属于处置层配置，不属于运营目标。
---         是处置层动作门槛、步长、观察期、仲裁偏好的唯一来源，物化了
---         处置流程/执行规格/_common.yaml 里 gates、size_multipliers、disposal_tendency
---         三处的取值。设计见 [[广告策略引擎方案]] §4.1.2.4、[[广告策略引擎-处置层框架设计]] §3.4①。
--- 上游  : 策略专家维护。
--- 下游  : ads_disp_tendency（按 disposal_tendency 展开成处置层可直接读的 6 个字段，
---         处置层不再自己查三档参数表，见 ads_disp_tendency.sql）。
--- 维护  : 人工维护，不分区、不由日任务生成。
--- 变更  : 改 version 并走打法发布流程；取值需要用回放和效果评估校准
---         （方案 §8、处置层框架设计 §3.4）。
--- 字段含义:
---   gate_reversible    可逆动作（降价、降预算）门槛
---   gate_irreversible  不可逆动作（暂停、否定）门槛
---   shrink_step_mult   收缩步长系数
---   expand_step_mult   放量步长系数
---   observe_mult       观察期系数
---   arbitration_pref   仲裁偏好 EXPAND_FIRST/BY_DIAGNOSIS/SHRINK_FIRST（仲裁 A6）
+-- 粒度  : 固定 3 行，一行一档（expand 放量 / neutral 中性 / shrink 收缩），不按租户覆盖
+-- 定位  : 处置层动作门槛、步长、观察期、仲裁偏好的唯一来源，物化 处置流程/执行规格/_common.yaml 的
+--         gates、size_multipliers、disposal_tendency；由 ads_disp_tendency 按档位展开，取值需用回放校准。
+-- 维护  : 策略专家人工维护，无分区，改 version 并走打法发布流程。
+-- 字段  : gate_reversible/gate_irreversible 可逆（降价、降预算）/不可逆（暂停、否定）动作门槛；
+--         shrink_step_mult/expand_step_mult 收缩/放量步长系数；observe_mult 观察期系数；
+--         arbitration_pref 仲裁偏好 EXPAND_FIRST/BY_DIAGNOSIS/SHRINK_FIRST（仲裁 A6）
 -- ============================================================================
 
 create table if not exists kb_disposal_tendency_param

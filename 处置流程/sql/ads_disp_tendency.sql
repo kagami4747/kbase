@@ -1,36 +1,13 @@
 -- ============================================================================
 -- 表名  : ads_disp_tendency
 -- 中文名: 处置层-每日处置倾向（ASIN × 天）
--- 粒度  : tenant_id × asin × 天；以 ASIN 维表为驱动，每个 ASIN 每天恰好一行
--- 分区  : dt = 生效日期（日快照，不回刷历史分区）
--- 定位  : 处置层读取"今天按哪一档处置、用哪组执行参数"的唯一入口。
---         三个来源按优先级取第一个有值的（处置层框架设计 §3.4②）：
---           1) 运营意图：ads_goal_eff.disposal_tendency（预设模式的映射，或自定义描述经 Agent 解析的结果；
---              运营没表达意图时为空）
---           2) 事件响应：运营日历当天的主事件 × kb_event_response
---           3) 默认：${default_tendency}（neutral，即"平衡"）
---         然后代入 kb_disposal_tendency_param，展开成处置层直接可用的 6 个执行参数。
---         **运营目标不再负责事件和三档参数**：它只给出运营意图，事件响应和参数是处置层自己的配置。
---         事件只在运营没有表达处置倾向意图时才能覆盖档位；事件不改任何目标数值（方案 §4.1.2.2、§4.1.2.3）。
---         事件额外启用的组合流程（enable_flows）**独立于处置倾向**：运营设了模式，当天命中的事件仍会
---         带出 event_id 和 enable_flows（如大促预热期启用"大促节奏"），只是不改档位。
---         设计见 [[广告策略引擎-处置层框架设计]] §3.4。
--- 上游  : ads_goal_eff（运营意图，LEFT JOIN）
---         ad_ai_sig_ops_cal_event_df（运营日历，取当天主事件 is_primary=1）
---         kb_event_response（事件响应，租户行 > ALL 默认行）
---         kb_disposal_tendency_param（三档参数，固定 3 行）
---         dim_asin_lifecycle（驱动表，取 marketplace_id 匹配事件）
--- 下游  : 处置层各流程、仲裁、在线决策服务；诊断层不读
--- 临时表: temp_ads_disp_tendency_ev，每次先 drop 再 create；并行回填多个 bizdate 会互相覆盖，请串行
--- 回刷禁忌: 同 ads_goal_eff。配置错了只订正当天及之后的分区，不改写历史
---
--- 为什么以 dim_asin_lifecycle 而不是 ads_sig_asin_prior 为驱动: 先验表是信号层产物，
--- 对窗口内没有广告数据或缺类目基线的 ASIN 会丢行，处置层不应因此拿不到默认处置倾向。
---
--- ODPS 方言约束（同 event_df.sql）:
---   · JOIN 条件里不支持 OR，"租户行 OR ALL 兜底"一律拆成两次 LEFT JOIN + COALESCE；
---   · kb_event_response、kb_disposal_tendency_param 都很小，全程 mapjoin；
---   · 全程用 to_char/字符串比较日期，不混用 DATE/DATETIME。
+-- 粒度  : tenant_id × asin × 天；以 dim_asin_lifecycle 为驱动，每个 ASIN 每天恰好一行
+-- 分区  : dt = 日期（暂沿用 dt，处置层表尚未按运营日历规范改名），不回刷历史分区
+-- 定位  : 处置层读取"今天按哪一档处置、用哪组执行参数"的唯一入口（处置层框架设计 §3.4）。
+-- 定档  : 运营意图（ad_ai_sig_ops_goal_asin_df.disposal_tendency，读同一 ds 分区）> 事件响应（运营日历当天主事件 × kb_event_response，
+--         租户行 > ALL 默认行）> 默认 ${default_tendency}（neutral）；再代入 kb_disposal_tendency_param 展开 6 个执行参数。
+--         事件命中的 event_id、enable_flows 独立于档位来源：运营设了模式，大促预热期仍会带出"大促节奏"，只是不改档位。
+-- 已知限制: 事件按 租户×站点 匹配，同站点多店铺且事件不同时不精确，待结合运营日历处理。
 -- ============================================================================
 
 create table if not exists ads_disp_tendency
@@ -58,10 +35,8 @@ lifecycle 730
 
 -- ---------------------------------------------------------------------------
 -- 1. 事件响应：当天主事件（is_primary=1） × kb_event_response（租户行 > ALL 默认行）
---    事件的声明粒度是租户 × 站点，event_df 的 is_primary 按 (租户, profile, 日) 取一行，
---    这里按 (租户, 站点) 关联，所以同一租户同一站点多个店铺时会命中多行，先按站点去重，
---    避免把 ASIN 乘成多行。去重取 event_id 最小者仅为保证确定性，不代表业务优先级——
---    若同站点多店铺的事件确实不同，需要 ASIN 到 profile 的映射才能精确匹配，去重规则也应改为与 event_df 主事件一致的排序；待在处置层结合运营日历处理（处置层框架设计 §3.4）。
+--    按 (租户, 站点) 关联，同站点多店铺会命中多行，先去重避免把 ASIN 乘成多行；取 event_id 最小者仅保证确定性，
+--    不代表业务优先级，精确匹配待结合运营日历处理。
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ads_disp_tendency_ev;
 create table if not exists temp_ads_disp_tendency_ev as
@@ -85,7 +60,7 @@ where   rn = 1
 
 -- ---------------------------------------------------------------------------
 -- 2. 定档 + 展开三档执行参数，写入分区
---    运营意图 > 事件响应 > 默认；operator 没表达意图时 g.disposal_tendency 为空（或 ASIN 没有设定行）。
+--    运营意图 > 事件响应 > 默认；运营没表达意图（或没有设定行）时 g.disposal_tendency 为空。
 -- ---------------------------------------------------------------------------
 insert overwrite table ads_disp_tendency partition (dt = '${bizdate}')
 select  /*+ mapjoin(tp) */
@@ -100,11 +75,11 @@ select  /*+ mapjoin(tp) */
         tp.gate_reversible, tp.gate_irreversible, tp.shrink_step_mult,
         tp.expand_step_mult, tp.observe_mult, tp.arbitration_pref
 from    dim_asin_lifecycle a
-left join ads_goal_eff g
-  on    g.dt = '${bizdate}' and g.tenant_id = a.tenant_id and g.asin = a.asin
+left join ad_ai_sig_ops_goal_asin_df g
+  on    g.ds = '${bizdate}' and g.tenant_id = a.tenant_id and g.asin = a.asin
 left join temp_ads_disp_tendency_ev ev
   on    ev.tenant_id = a.tenant_id and ev.marketplace_id = a.marketplace_id
-join    kb_disposal_tendency_param tp
+inner join kb_disposal_tendency_param tp
   on    tp.tendency = coalesce(g.disposal_tendency, ev.disposal_tendency, '${default_tendency}')
 where   a.dt = '${bizdate}'
 ;
@@ -127,7 +102,7 @@ where   a.dt = '${bizdate}'
 -- -- 3) 三档参数展开丢行：处置倾向取值越界（含运营意图写入了非法档位）；期望 0 行
 -- select a.tenant_id, a.asin, coalesce(g.disposal_tendency, '?') as tendency
 -- from dim_asin_lifecycle a
--- left join ads_goal_eff g on g.dt = '${bizdate}' and g.tenant_id = a.tenant_id and g.asin = a.asin
+-- left join ad_ai_sig_ops_goal_asin_df g on g.ds = '${bizdate}' and g.tenant_id = a.tenant_id and g.asin = a.asin
 -- where a.dt = '${bizdate}'
 --   and g.disposal_tendency is not null and g.disposal_tendency not in ('expand','neutral','shrink')
 -- ;

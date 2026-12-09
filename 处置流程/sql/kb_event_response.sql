@@ -1,29 +1,13 @@
 -- ============================================================================
 -- 表名  : kb_event_response
 -- 中文名: 处置层-事件响应
--- 粒度  : (tenant_id, event_type, event_phase)，tenant_id='ALL' 是平台默认，
---         具体租户ID 是该租户的覆盖行。
--- 定位  : 运营日历中的事件对处置倾向的默认响应，属于处置层配置（不属于运营目标）。
---         只有运营没有表达处置倾向意图（asin_goal 当天无有效设定，或 disposal_tendency 为空）时，
---         本表的 disposal_tendency 才生效——即本表只是"默认"这一档的进一步细化，不会覆盖运营的明确意图
---         （[[广告策略引擎-处置层框架设计]] §3.4②）；enable_flows 则独立于处置倾向，命中事件即带出。
---         解析规则两层——"租户行 > ALL 默认行"，与运营日历 stage_conf 同范式。
---         设计见 [[广告策略引擎-处置层框架设计]] §3.4③。
--- 上游  : 策略专家维护 ALL 行（平台默认）；租户覆盖行经业务确认后写入。
--- 下游  : ads_disp_tendency（见 ads_disp_tendency.sql）。
--- 维护  : 人工维护，不分区、不由日任务生成。
--- 变更  : 不做有效期版本化（事件类型 × 阶段的组合数很小），直接改行并记录 updated_at。
--- 字段含义:
---   event_type      事件类型，取值对齐运营日历 event_conf.event_type（PLATFORM_PROMO 等）
---   event_phase     阶段 PRE/DURING/POST，对齐 event_df.phase
---   disposal_tendency  该事件阶段下的处置倾向 expand/neutral/shrink，可空（表示无默认响应，
---                      S2-4 回落到 kb_mode 的默认档）
---   enable_flows       额外启用的组合流程（逗号分隔的流程编号），可空
--- 当前取值（示意，待校准，见 [[广告策略引擎-处置层框架设计]] §3.4③）:
---   PLATFORM_PROMO × PRE     → expand，启用 CF_OPPT_05（大促节奏，暂缓）
---   PLATFORM_PROMO × DURING  → 取值未定（见自检 SQL 2 的空值提醒）
---   PLATFORM_PROMO × POST    → shrink
---   其余事件类型              → 无默认响应，租户按需配置
+-- 粒度  : (tenant_id, event_type, event_phase)；tenant_id='ALL' 是平台默认，具体租户ID 是该租户的覆盖行（租户行 > ALL 行）
+-- 定位  : 运营日历事件对处置倾向的默认响应，属于处置层配置。只有运营没有表达处置倾向意图时 disposal_tendency 才生效，
+--         不覆盖运营的明确意图；enable_flows 独立于处置倾向，命中事件即带出（处置层框架设计 §3.4）。
+-- 维护  : 人工维护，无分区；组合数很小，直接改行并记录 updated_at。
+-- 字段  : event_type 对齐 event_conf.event_type；event_phase = PRE/DURING/POST；
+--         disposal_tendency 可空（无默认响应，回落默认档）；enable_flows 逗号分隔的流程编号，可空
+-- 取值（示意，待校准）: PLATFORM_PROMO × PRE → expand + CF_OPPT_05；DURING → 档位未定；POST → shrink；其余事件类型无默认响应
 -- ============================================================================
 
 create table if not exists kb_event_response

@@ -14,7 +14,8 @@
 --         ads_sig_asin_prior（信号层 S2-2，ASIN 层先验，含 acos_base）
 --         dim_asin_lifecycle（取 marketplace_id，用于匹配事件）
 -- 下游  : 诊断层 S3（join target_acos_eff、acos_cap_eff）、处置层/在线决策服务（join 全部字段）、
---         Agent（硬约束字段 + kb_mode.description + asin_goal.agent_note）
+--         S2-6 目标进度 ads_goal_progress（读五个进度目标 + goal_start_dt，见 ads_goal_progress.sql）、
+--         Agent（硬约束字段 + kb_mode.description + asin_goal.agent_note + ads_goal_progress）
 -- 临时表: temp_ads_goal_eff_xxx，每次先 drop 再 create（按天调度，前一天的临时表被当天任务
 --         自动清理）；同名临时表不分区，并行回填多个 bizdate 会互相覆盖，回填请串行。
 -- 回刷禁忌: 本表是日快照，dt=20261101 的分区记录的是 11 月 1 日当时的配置认知。
@@ -22,12 +23,15 @@
 --         确实配错了时，只在 asin_goal / kb_mode / kb_event_response 新增修正行，
 --         并只重刷被影响的那几天。
 --
--- 解析逻辑分三块（方案 §4.1.2.2、§4.1.2.4）:
+-- 解析逻辑分四块（方案 §4.1.2.2、§4.1.2.4）:
 --   1) 目标 ACOS：运营填写的 target_acos 是最终值，直接使用，不再乘模式系数；
 --      运营没填才用系统默认（类目平均 ACOS × kb_mode.target_acos_mult）；
 --      最后被 acos_cap 截断（target_acos_eff = least(目标, 上限)）。
 --      target_acos_source 标明这个值是运营填的（OPERATOR）还是系统默认（MODE_DEFAULT），
 --      供运营后台和理由文案展示"当前目标从哪来"。
+--      进度目标（target_tacos / target_cvr / target_ad_spend / target_ad_orders / target_total_orders）
+--      原样透传（行有效期内才有值），不做任何计算、不参与诊断和处置倾向；
+--      它们只被 S2-6 目标进度读取（ads_goal_progress），方案 §4.1.2.2。
 --   2) 定档：运营指定的模式（且在有效期内）> 事件响应 > 默认模式（平衡）决定 disposal_tendency
 --      （[[广告策略引擎-处置层框架设计]] §3.4②）。模式只管这一步，不影响目标 ACOS 的取值（默认值除外）。
 --   3) 代入 kb_disposal_tendency_param，展开成处置层直接可用的 6 个执行参数
@@ -56,6 +60,12 @@ create table if not exists ads_goal_eff
 ,target_acos_eff    double comment '当天生效的目标 ACOS，诊断层用它算高/低 ACOS 线；运营填写值直接使用，不填用系统默认，再被 acos_cap 截断'
 ,target_acos_source string comment '目标 ACOS 来源 OPERATOR（运营填写）/MODE_DEFAULT（系统默认：类目平均 ACOS × 模式系数），用于展示和理由文案'
 ,acos_cap_eff       double comment '当天生效的 ACOS 上限，可空（不设上限）；诊断层用它截断高 ACOS 线，Agent 当硬约束'
+,target_tacos_eff   double comment '当天生效的目标 TACOS，可空；只供 S2-6 算进度，不进入诊断'
+,target_cvr_eff     double comment '当天生效的目标广告转化率，可空；只供 S2-6 算进度，不改变 CVR 事实阈值'
+,target_ad_spend_eff    double comment '当天生效的日均广告花费目标，可空；只供 S2-6 算进度'
+,target_ad_orders_eff   double comment '当天生效的日均广告订单量目标，可空；只供 S2-6 算进度'
+,target_total_orders_eff double comment '当天生效的日均总订单量目标，可空；只供 S2-6 算进度'
+,goal_start_dt      string comment '当天生效的 asin_goal 行的 valid_from（yyyy-mm-dd），可空（长期有效）；S2-6 用它截断进度窗口，避免目标生效前的数据被算进进度'
 ,budget_cap         double comment '预算上限，已和风控取最严'
 ,disposal_tendency  string comment '当天的处置倾向 expand/neutral/shrink'
 ,tendency_source    string comment '处置倾向来源 OPERATOR_MODE/EVENT_RESPONSE/DEFAULT，用于理由文案和回放校准'
@@ -76,15 +86,17 @@ lifecycle 730
 
 -- ---------------------------------------------------------------------------
 -- 1. asin_goal 当天有效设定
---    asin_goal 一行是运营的一组设定（模式 + 目标 ACOS + ACOS 上限 + 预算上限），
+--    asin_goal 一行是运营的一组设定（模式 + 全部目标数值），
 --    valid_from/valid_to 对整行生效/过期：过期行整行不参与，不会留下残余字段。
 --    同一 (tenant_id, asin) 当天命中多行（违反配置约束 1）时，取 valid_from 更晚、updated_at 更晚的一行。
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ads_goal_eff_g;
 create table if not exists temp_ads_goal_eff_g as
-select  tenant_id, asin, mode as mode_eff, target_acos, acos_cap, daily_budget_cap
+select  tenant_id, asin, mode as mode_eff, target_acos, acos_cap, daily_budget_cap,
+        target_tacos, target_cvr, target_ad_spend, target_ad_orders, target_total_orders, valid_from as goal_start_dt
 from (
         select  tenant_id, asin, mode, target_acos, acos_cap, daily_budget_cap,
+                target_tacos, target_cvr, target_ad_spend, target_ad_orders, target_total_orders, valid_from,
                 row_number() over (partition by tenant_id, asin
                                    order by nvl(valid_from,'1970-01-01') desc, updated_at desc) as rn
         from    asin_goal
@@ -130,6 +142,9 @@ select  /*+ mapjoin(km_t, km_a) */
               coalesce(g.acos_cap, 1e18))                                                 as target_acos_eff,
         case when g.target_acos is not null then 'OPERATOR' else 'MODE_DEFAULT' end       as target_acos_source,
         g.acos_cap                                                                        as acos_cap_eff,
+        -- 进度目标原样透传（行有效期内才有值），不做计算
+        g.target_tacos, g.target_cvr, g.target_ad_spend, g.target_ad_orders, g.target_total_orders,
+        g.goal_start_dt,
         least(coalesce(g.daily_budget_cap, 1e18), ${risk_budget_cap})                     as budget_cap,
         -- 处置倾向：运营指定模式（且在有效期内）> 事件响应 > 默认（平衡=中性档）
         -- 方案 §4.1.2.4、处置层框架设计 §3.4②
@@ -162,7 +177,14 @@ where   s.dt = '${bizdate}'
 -- ---------------------------------------------------------------------------
 insert overwrite table ads_goal_eff partition (dt = '${bizdate}')
 select  /*+ mapjoin(tp) */
-        r.tenant_id, r.asin, r.mode, r.target_acos_eff, r.target_acos_source, r.acos_cap_eff, r.budget_cap,
+        r.tenant_id, r.asin, r.mode, r.target_acos_eff, r.target_acos_source, r.acos_cap_eff,
+        r.target_tacos          as target_tacos_eff,
+        r.target_cvr            as target_cvr_eff,
+        r.target_ad_spend       as target_ad_spend_eff,
+        r.target_ad_orders      as target_ad_orders_eff,
+        r.target_total_orders   as target_total_orders_eff,
+        r.goal_start_dt,
+        r.budget_cap,
         r.disposal_tendency, r.tendency_source, r.event_id, r.enable_flows,
         tp.gate_reversible, tp.gate_irreversible, tp.shrink_step_mult,
         tp.expand_step_mult, tp.observe_mult, tp.arbitration_pref
@@ -235,4 +257,6 @@ join    kb_disposal_tendency_param tp
 --   ;
 --   不再自己 join kb_mode / kb_event_response / kb_disposal_tendency_param
 --   （原处置层框架设计 §3.4 的"处置层参考 SQL"已合并到本任务）。
+--   五个进度目标和 goal_start_dt 不是处置层的输入，处置层不读；它们由 S2-6 读取并产出 ads_goal_progress，
+--   Agent 路径从 ads_goal_progress 取进度。
 -- ============================================================================

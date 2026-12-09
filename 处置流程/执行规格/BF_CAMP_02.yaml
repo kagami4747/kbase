@@ -20,11 +20,11 @@ steps:
   - step: S1
     action: BUDGET_UP
     size: {value: "${campaign_budget_up_step}", multiplier: expand}
-    limits: {cap: goal.budget_cap}
+    limits: {cap: goal.daily_budget_cap}
     observe: {base_days: 7, metric: conversion}
 repeat:
   step: S1
-  until: "NOT still_diagnosed OR budget_status == SUFFICIENT OR current_budget >= goal.budget_cap"
+  until: "NOT still_diagnosed OR budget_status == SUFFICIENT OR current_budget >= goal.daily_budget_cap"
 on_diagnosis_change:
   - {to: AD_PERF_02, then: {withdraw_last: true, end: true}}
 evaluation:

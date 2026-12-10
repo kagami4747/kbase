@@ -54,7 +54,7 @@
 --      PLATFORM → marketplace_id 必填（ALL 仅兜底）、tenant_id='ALL'
 --      TENANT   → tenant_id 必填、marketplace_id 可为 ALL（不限站点）
 --
--- Agent 写入契约（详见《运营日历_事件日历优化方案.md》第 7 节）:
+-- Agent 写入契约:
 --   · 只 INSERT 新行，不 UPDATE / 不 DELETE（MaxCompute 普通表无行级 UPDATE）
 --   · 幂等：conf_id = md5(event_id|marketplace_id|tenant_id|start_dt|status)
 --   · 只在 diff 时写，且只处理 start_dt 落在未来 90 天内的事件

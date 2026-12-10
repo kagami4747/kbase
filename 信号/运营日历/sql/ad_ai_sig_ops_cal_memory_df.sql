@@ -11,9 +11,17 @@
 -- 说明  : 1) 记忆分三类来源：DERIVED（本任务算法产出）、CURATED（人工确认）、
 --            DECLARED（租户/知识库输入）；本任务只产出 DERIVED；
 --         2) 每条记忆都带 evidence（证据动作ID/统计窗口），Agent 引用时必须能回溯；
---         3) memory_type 目前实现 LAST_ACTION / BID_RAISE_FAIL_STREAK /
+--         3) memory_type 目前实现 LAST_ACTION / BID_RAISE_FAIL_STREAK / REACH_FAIL_STREAK /
 --            NEW_CAMPAIGN_SUCCESS_RATE / LAST_PAUSE；CAMPAIGN_ROLE 等由业务维护；
 --         4) 同一对象同一类型只保留一行（当前态），历史变化可由每日分区回溯。
+--
+-- 表结构变更（2026-12-10）：新增记忆类型 REACH_FAIL_STREAK（连续引流未成功次数），
+--   依赖 outcome_df 新增的 metric_type 列（见 ad_ai_sig_ops_cal_outcome_df.sql）。
+--   与既有 BID_RAISE_FAIL_STREAK 的关系：BID_RAISE_FAIL_STREAK 统计全部 BID_UP 动作，
+--   不区分动作目的，是本次改动想修正的"流量目的的加价被当控转化判断"问题的根源之一；
+--   REACH_FAIL_STREAK 只统计 metric_type='traffic' 的动作（不限 action_type）。
+--   本轮两者并存、互不排除、不互相剔除，BID_RAISE_FAIL_STREAK 是否要收窄/改名/下线，
+--   见设计文档第 7 节待确认第 10 条，本轮不动旧记忆类型的计算逻辑。
 -- ============================================================================
 
 create table if not exists ad_ai_sig_ops_cal_memory_df
@@ -26,7 +34,7 @@ create table if not exists ad_ai_sig_ops_cal_memory_df
 ,campaign_id      string comment '所属活动ID（ASIN 层可空）'
 ,ad_group_id      string comment '所属广告组ID（可空）'
 ,parent_asin      string comment '父ASIN（可空）'
-,memory_type      string comment '记忆类型 LAST_ACTION/BID_RAISE_FAIL_STREAK/NEW_CAMPAIGN_SUCCESS_RATE/LAST_PAUSE/CAMPAIGN_ROLE'
+,memory_type      string comment '记忆类型 LAST_ACTION/BID_RAISE_FAIL_STREAK/REACH_FAIL_STREAK/NEW_CAMPAIGN_SUCCESS_RATE/LAST_PAUSE/CAMPAIGN_ROLE'
 ,memory_key       string comment '记忆键（同类型下的细分键，如动作类型）'
 ,memory_value     string comment '记忆值（文本）'
 ,memory_num       double comment '记忆值（数值，便于阈值判断）'
@@ -106,6 +114,46 @@ create table if not exists temp_ad_ai_sig_ops_cal_memory_df_bid_up_streak as
           ,min(action_date_site) as win_start
           ,max(action_date_site) as win_end
     from temp_ad_ai_sig_ops_cal_memory_df_bid_up_brk
+    where brk = 0
+    group by tenant_id, profile_id, entity_id, obj_key
+;
+
+-- 2b) 连续引流未成功的次数（metric_type='traffic' 且 7 天窗口 INEFFECTIVE/HARMED）
+--     与上面 BID_RAISE_FAIL_STREAK 的区别见本文件头注释"表结构变更（2026-12-10）"：
+--     只统计"目的是引流"的动作（按 outcome_df.metric_type 判断，不限 action_type），
+--     不是只看 action_type='BID_UP'。限定 perf_level='TARGET'，与 obj_key 固定写 'TARGET' 的口径一致
+--     （metric_type='traffic' 目前的已知来源 BF_TRGT_04/CF_PROB_01-S5/AD_TRAF_01 兜底都是对 TARGET 对象的 BID_UP，
+--     perf_level 理论上恒为 TARGET；这里显式过滤只是避免未来引入其他 perf_level 的 traffic 动作时把口径搞错）。
+drop table if exists temp_ad_ai_sig_ops_cal_memory_df_reach;
+create table if not exists temp_ad_ai_sig_ops_cal_memory_df_reach as
+    select o.tenant_id, o.profile_id, o.entity_id
+          ,concat_ws('|', o.tenant_id, o.profile_id, 'TARGET', o.entity_id) as obj_key
+          ,o.action_id, o.action_date_site, o.verdict
+          ,row_number() over (partition by concat_ws('|', o.tenant_id, o.profile_id, 'TARGET', o.entity_id)
+                              order by o.action_date_site desc, o.action_id desc) as rn
+    from fenghuo_db.ad_ai_sig_ops_cal_outcome_df o
+    where o.ds = '${bizdate}'
+      and o.win_days = 7
+      and o.metric_type = 'traffic'
+      and o.perf_level = 'TARGET'
+;
+
+drop table if exists temp_ad_ai_sig_ops_cal_memory_df_reach_brk;
+create table if not exists temp_ad_ai_sig_ops_cal_memory_df_reach_brk as
+    select b.tenant_id, b.profile_id, b.entity_id, b.obj_key, b.action_id, b.action_date_site, b.verdict, b.rn
+          ,sum(case when verdict in ('INEFFECTIVE','HARMED') then 0 else 1 end)
+              over (partition by obj_key order by rn) as brk
+    from temp_ad_ai_sig_ops_cal_memory_df_reach b
+;
+
+drop table if exists temp_ad_ai_sig_ops_cal_memory_df_reach_streak;
+create table if not exists temp_ad_ai_sig_ops_cal_memory_df_reach_streak as
+    select tenant_id, profile_id, entity_id, obj_key
+          ,count(*) as streak
+          ,concat_ws(',', collect_list(action_id)) as evidence_ids
+          ,min(action_date_site) as win_start
+          ,max(action_date_site) as win_end
+    from temp_ad_ai_sig_ops_cal_memory_df_reach_brk
     where brk = 0
     group by tenant_id, profile_id, entity_id, obj_key
 ;
@@ -217,6 +265,24 @@ from (
           ,'DERIVED' as source
           ,'${bizdate}' as updated_at
     from temp_ad_ai_sig_ops_cal_memory_df_bid_up_streak
+    where streak >= 2
+    union all
+    -- 连续引流未成功
+    select tenant_id, profile_id, 'TARGET' as obj_type
+          ,entity_id as obj_id
+          ,obj_key
+          ,cast(null as string), cast(null as string), cast(null as string)
+          ,'REACH_FAIL_STREAK' as memory_type
+          ,'TRAFFIC' as memory_key
+          ,concat('continuous_fail=', cast(streak as string)) as memory_value
+          ,cast(streak as double) as memory_num
+          ,evidence_ids as evidence
+          ,win_start as window_start, win_end as window_end
+          ,case when streak >= 3 then 0.9 when streak = 2 then 0.75 else 0.6 end as confidence
+          ,win_end as valid_from, cast(null as string) as valid_to
+          ,'DERIVED' as source
+          ,'${bizdate}' as updated_at
+    from temp_ad_ai_sig_ops_cal_memory_df_reach_streak
     where streak >= 2
     union all
     -- 新建活动出单率

@@ -21,19 +21,19 @@
 --         3) 判定阈值是 v1 设计值，未经回测，需按租户用 S7 校准后再收紧；
 --         4) 只评估 is_revoke = 0 且 action_type <> 'OTHER' 的动作；
 --
--- 已知问题（2026-12-03 记录，暂不修改）:
---   设计文档 3.2 节称“效果评估剔除大促周及前后各 1 周”，但本任务**没有引用
+-- 已知问题（2026-12-03 记录，暂不修改，详见设计文档 §8 问题记录表第 6 条）:
+--   设计文档 3.2 节称”效果评估剔除大促周及前后各 1 周”，但本任务**没有引用
 --   ad_ai_sig_ops_cal_event_df**，verdict 在大促周是照常算的。文档与代码不一致。
 --   不现在改的原因：会改变 verdict 取值，进而影响 memory_df 的失败次数/出单率
 --   统计与 S7 阈值校准，属语义变更，需先有回测或业务确认。
---   建议改法：新增 promo_overlap_days / promo_confounded 两列做“慎用”标记，
+--   建议改法：新增 promo_overlap_days / promo_confounded 两列做”慎用”标记，
 --   先不动 verdict 本身；memory_df 统计时排除 promo_confounded=1 的动作。
---   详见《运营日历_事件日历优化方案.md》第 10.1 节。
 -- ============================================================================
 
 -- 步骤索引（按执行顺序，便于人工审核时逐段定位）:
 --   1. win       评估窗口常量 7/14/28 天
 --   2. act       取近 45 天待评估动作，并对齐到“动作日”
+--   2b. metric   动作目的（metric_type：traffic/conversion/terminal_review）判定
 --   3. perf_obj  对象级日表现（TARGET/CAMPAIGN/AD_GROUP 层 + 被否搜索词），供前后窗口取数
 --   4. pre       动作前窗口汇总（不含动作当天）
 --   5. post      动作后窗口汇总（不含动作当天）
@@ -57,6 +57,31 @@
 --         3) SB 否词现在也能取到词，原先判 INCONCLUSIVE 的 SB 否词可能改判，verdict 分布会变，
 --            memory_df / S7 校准用历史分区对比时注意口径切换点。
 --   上线前确认：term_df 的 ds=bizdate 分区产出时间早于本任务（只验证过 ds=20261208 有数据）。
+--
+-- 表结构变更（2026-12-10）：末尾新增 metric_type / metric_label / metric_source 三列，
+--   回答"这个动作的目的是引流还是控转化"（对齐《广告策略引擎-处置层框架设计》§3.1/§3.3 的
+--   observe.metric 口径，设计见设计文档 3.4 节）。
+--   判定优先级（命中即停）：
+--     ① flow_id 非空：按 (flow_id, step_no, action_type) 查 flow_metric_exception_conf，
+--        命中例外值则用之，metric_source='FLOW_STEP'
+--     ② 全局规则，与 flow_id 无关：action_type 属于终止类（PAUSE/ADD_NEGATIVE）→ terminal_review，
+--        metric_source='TERMINAL_RULE'（这是对方案 §5.1 metric_source 枚举的一处小扩展：
+--        终止类判定是动作原语自身属性，不是来自例外表关联，单独给一个来源值，不与 FLOW_STEP 混用）
+--     ③ 诊断兜底（仅 1 条已验证规则，过渡期用）：flow_id 为空但 diagnosis_code='AD_TRAF_01'
+--        （该诊断目前只有 BF_TRGT_04 一个处置流程在用，见《Agent写入契约_agent_log_ds》§3.2.1）
+--        且 action_type in (BID_UP, ADD_TARGET) → traffic，metric_source='DIAGNOSIS_FALLBACK'
+--     ④ 默认：以上都未命中 → conversion，metric_source='DEFAULT'，等价于本列新增前的行为
+--   本轮未实现非 Agent 动作的推断矩阵（metric_source='INFERRED'，方案 §4）：唯一有证据支持的一行
+--   需要类目平均点击率（ctr_base）基准数据，来源是否可用未确认，暂不接入，这类动作一律落入④。
+--   verdict 本身的判定逻辑本轮不动（阈值未定，不引入新行为），metric_type 只是新增的说明性字段，
+--   未参与 verdict 计算。
+--   表已存在时 create table if not exists 不会改结构，先执行：
+--   alter table ad_ai_sig_ops_cal_outcome_df add columns (
+--     metric_type string comment '评估指标 traffic/conversion/terminal_review，见头注释判定优先级'
+--    ,metric_label string comment 'metric_type 的人类可读目的描述，来自 ad_ai_sig_ops_cal_metric_type_conf'
+--    ,metric_source string comment 'metric_type 来源 FLOW_STEP/TERMINAL_RULE/DIAGNOSIS_FALLBACK/DEFAULT');
+--   同时需先建好并写入种子数据：ad_ai_sig_ops_cal_metric_type_conf.sql、
+--   ad_ai_sig_ops_cal_flow_metric_exception_conf.sql（本任务 2b 步、最终 join 都依赖这两张表）。
 --
 -- 补充说明（上半部分“说明”未覆盖的两条）:
 --   5) 除 is_revoke=0、action_type<>'OTHER' 外，还排除 is_rhythm=1 的动作：
@@ -104,6 +129,9 @@ create table if not exists ad_ai_sig_ops_cal_outcome_df
 ,neg_click_share    double comment '否词类：同范围同一天被否的词，动作前窗口点击占范围点击的比例；非否词类为空'
 ,neg_cost           double comment '否词类：被否词动作前窗口花费'
 ,neg_orders         bigint comment '否词类：被否词动作前窗口订单'
+,metric_type        string comment '评估指标 traffic/conversion/terminal_review，见头注释判定优先级'
+,metric_label       string comment 'metric_type 的人类可读目的描述，来自 ad_ai_sig_ops_cal_metric_type_conf'
+,metric_source      string comment 'metric_type 来源 FLOW_STEP/TERMINAL_RULE/DIAGNOSIS_FALLBACK/DEFAULT'
 )
 comment '动作效果评估表（运营日历-效果配对）'
 partitioned by (ds string comment '快照日期')
@@ -136,6 +164,8 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_win as
 --    动作日 ad：优先取站点当地日期，为空时回退北京日期。
 --    对象键 perf_key：即 action_ds 的 obj_key，格式 tenant|profile|obj_type|obj_id，
 --                     与第 3 步 perf_obj 产出的键格式一致，第 4/5 步按它关联。
+--    diagnosis_code/flow_id/step_no：透传自 action_ds（Agent 动作才有值），供 2b 步判定 metric_type 用，
+--                     不是效果取数口径，不参与 pre/post 窗口关联。
 --    perf_level：取动作表的 obj_type（TARGET/CAMPAIGN），决定该动作的效果从哪一层取数。
 --                ADD_NEGATIVE 例外：动作表里它按 CAMPAIGN 层记，这里改为词所在的范围：
 --                否词(广告活动) → perf_level=CAMPAIGN，键 tenant|profile|CAMPAIGN|campaign_id；
@@ -156,6 +186,9 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_act as
           ,a.action_type
           ,a.action_direction
           ,a.action_source
+          ,a.diagnosis_code
+          ,a.flow_id
+          ,a.step_no
           ,coalesce(nullif(a.action_date_site,''), a.action_date_bj) as ad_str
           ,to_date(coalesce(nullif(a.action_date_site,''), a.action_date_bj), 'yyyy-mm-dd') as ad
           ,case when a.action_type = 'ADD_NEGATIVE'
@@ -185,6 +218,44 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_act as
       and nvl(a.is_rhythm, 0) = 0
       and a.action_type <> 'OTHER'
       and coalesce(nullif(a.action_date_site,''), a.action_date_bj) is not null
+;
+
+-- ---------------------------------------------------------------------------
+-- 2b. metric：动作目的（metric_type）判定
+--    判定优先级与 metric_source 取值见头注释"表结构变更（2026-12-10）"。
+--    例外表关联拆成 e1/e2 两段，避免同一关联条件里出现 OR（ODPS JOIN 不支持 OR 条件）：
+--      e1 按 (flow_id, step_no, action_type) 精确匹配 step_no 非空的例外行；
+--      e2 按 (flow_id, action_type) 匹配 step_no 为空的"全流程通用"例外行（目前只有 BF_TRGT_04 一行）。
+--    一个 action_id 在例外表里不会同时命中 e1 和 e2（表里不会给同一 flow_id+action_type
+--    同时建 step_no 为空和非空两行），取 e1 优先只是写法上的保险，不代表真的会冲突。
+-- ---------------------------------------------------------------------------
+drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_metric;
+create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_metric as
+    select a.action_id
+          ,case
+               when e1.metric_type is not null then e1.metric_type
+               when e2.metric_type is not null then e2.metric_type
+               when a.action_type in ('PAUSE','ADD_NEGATIVE') then 'terminal_review'
+               when a.flow_id is null and a.diagnosis_code = 'AD_TRAF_01'
+                    and a.action_type in ('BID_UP','ADD_TARGET') then 'traffic'
+               else 'conversion'
+           end as metric_type
+          ,case
+               when e1.metric_type is not null or e2.metric_type is not null then 'FLOW_STEP'
+               when a.action_type in ('PAUSE','ADD_NEGATIVE') then 'TERMINAL_RULE'
+               when a.flow_id is null and a.diagnosis_code = 'AD_TRAF_01'
+                    and a.action_type in ('BID_UP','ADD_TARGET') then 'DIAGNOSIS_FALLBACK'
+               else 'DEFAULT'
+           end as metric_source
+    from temp_ad_ai_sig_ops_cal_outcome_df_act a
+    left join (select flow_id, step_no, action_type, metric_type
+               from fenghuo_db.ad_ai_sig_ops_cal_flow_metric_exception_conf
+               where step_no is not null) e1
+      on  e1.flow_id = a.flow_id and e1.step_no = a.step_no and e1.action_type = a.action_type
+    left join (select flow_id, action_type, metric_type
+               from fenghuo_db.ad_ai_sig_ops_cal_flow_metric_exception_conf
+               where step_no is null) e2
+      on  e2.flow_id = a.flow_id and e2.action_type = a.action_type
 ;
 
 -- ---------------------------------------------------------------------------
@@ -599,6 +670,9 @@ select /*+ mapjoin(w) */
          then nvl(ns.neg_clk,0) * 1.0 / pr.pre_clicks end                                 as neg_click_share
    ,case when a.action_type = 'ADD_NEGATIVE' then nvl(ns.neg_cost,0) end                  as neg_cost
    ,case when a.action_type = 'ADD_NEGATIVE' then nvl(ns.neg_ord,0) end                   as neg_orders
+   ,mt.metric_type
+   ,mc.metric_label
+   ,mt.metric_source
 from temp_ad_ai_sig_ops_cal_outcome_df_act a
 cross join temp_ad_ai_sig_ops_cal_outcome_df_win w
 left join temp_ad_ai_sig_ops_cal_outcome_df_pre  pr on pr.action_id = a.action_id and pr.win_days = w.win_days
@@ -609,4 +683,6 @@ left join temp_ad_ai_sig_ops_cal_outcome_df_neg_share ns
        on  ns.tenant_id = a.tenant_id and ns.profile_id = a.profile_id
        and ns.neg_scope_type = a.neg_scope_type and ns.neg_scope_id = a.neg_scope_id
        and ns.ad_str = a.ad_str and ns.win_days = w.win_days
+left join temp_ad_ai_sig_ops_cal_outcome_df_metric mt on mt.action_id = a.action_id
+left join fenghuo_db.ad_ai_sig_ops_cal_metric_type_conf mc on mc.metric_type = mt.metric_type
 ;

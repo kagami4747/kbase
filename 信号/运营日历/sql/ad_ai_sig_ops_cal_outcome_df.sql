@@ -33,7 +33,7 @@
 -- 步骤索引（按执行顺序，便于人工审核时逐段定位）:
 --   1. win       评估窗口常量 7/14/28 天
 --   2. act       取近 45 天待评估动作，并对齐到“动作日”
---   2b. metric   动作目的（metric_type：traffic/conversion/terminal_review）判定
+--   2b. purpose  动作目的判定（purpose_code → metric_type）
 --   3. perf_obj  对象级日表现（TARGET/CAMPAIGN/AD_GROUP 层 + 被否搜索词），供前后窗口取数
 --   4. pre       动作前窗口汇总（不含动作当天）
 --   5. post      动作后窗口汇总（不含动作当天）
@@ -59,29 +59,39 @@
 --   上线前确认：term_df 的 ds=bizdate 分区产出时间早于本任务（只验证过 ds=20261208 有数据）。
 --
 -- 表结构变更（2026-12-10）：末尾新增 metric_type / metric_label / metric_source 三列，
---   回答"这个动作的目的是引流还是控转化"（对齐《广告策略引擎-处置层框架设计》§3.1/§3.3 的
---   observe.metric 口径，设计见设计文档 3.4 节）。
+--   回答"这个动作的目的是什么"（对齐《广告策略引擎-处置层框架设计》§3.1/§3.3 的
+--   observe.metric 口径，设计见设计文档 3.4 / 3.7 节）。
+--   目的解析改为"两步"：先定 purpose_code（业务目的），再查目的字典得到 metric_type（判定族）。
+--     目的字典：ad_ai_sig_ops_cal_metric_type_conf（purpose_code → metric_type + 评估指标 + 目的 + 描述）
+--     Agent 动作：ad_ai_sig_ops_cal_flow_step_eval_conf（14 个流程 21 行全量登记，不是只登记例外）
+--     非Agent动作：ad_ai_sig_ops_cal_intent_infer_conf（12 条推断规则，带证据等级）
 --   判定优先级（命中即停）：
---     ① flow_id 非空：按 (flow_id, step_no, action_type) 查 flow_metric_exception_conf，
---        命中例外值则用之，metric_source='FLOW_STEP'
---     ② 全局规则，与 flow_id 无关：action_type 属于终止类（PAUSE/ADD_NEGATIVE）→ terminal_review，
---        metric_source='TERMINAL_RULE'（这是对方案 §5.1 metric_source 枚举的一处小扩展：
---        终止类判定是动作原语自身属性，不是来自例外表关联，单独给一个来源值，不与 FLOW_STEP 混用）
---     ③ 诊断兜底（仅 1 条已验证规则，过渡期用）：flow_id 为空但 diagnosis_code='AD_TRAF_01'
+--     ① flow_id 非空且 (flow_id, step_no, action_type) 命中 flow_step_eval_conf → FLOW_STEP
+--     ② flow_id 非空且 (flow_id, action_type) 命中 step_no 留空的流程级行 → FLOW_STEP
+--     ③ 命中 intent_infer_conf（enabled=1 且 condition_expr 为空的行；方向精确匹配优先于方向不限）
+--        → INFERRED
+--     ④ 诊断兜底：flow_id 为空但 diagnosis_code='AD_TRAF_01'
 --        （该诊断目前只有 BF_TRGT_04 一个处置流程在用，见《Agent写入契约_agent_log_ds》§3.2.1）
---        且 action_type in (BID_UP, ADD_TARGET) → traffic，metric_source='DIAGNOSIS_FALLBACK'
---     ④ 默认：以上都未命中 → conversion，metric_source='DEFAULT'，等价于本列新增前的行为
---   本轮未实现非 Agent 动作的推断矩阵（metric_source='INFERRED'，方案 §4）：唯一有证据支持的一行
---   需要类目平均点击率（ctr_base）基准数据，来源是否可用未确认，暂不接入，这类动作一律落入④。
---   verdict 本身的判定逻辑本轮不动（阈值未定，不引入新行为），metric_type 只是新增的说明性字段，
---   未参与 verdict 计算。
+--        且 action_type in (BID_UP, ADD_TARGET) → TRAFFIC_NEW，metric_source='DIAGNOSIS_FALLBACK'
+--     ⑤ 默认：以上都未命中 → CONV_COST，metric_source='DEFAULT'，等价于本列新增前的 conversion
+--   与上一版的差异：
+--     · flow_metric_exception_conf 改名 flow_step_eval_conf，语义由"只存偏离默认的例外"改为
+--       "全量登记每个流程步骤"——上一版全表 2 行，未命中无法区分"确实默认"和"还没梳理"；
+--     · 目的从 3 个枚举值扩成 7 个 purpose_code（TRAFFIC_NEW/CONV_EXPAND/CONV_COST/CONV_STRUCT/
+--       CONV_RESTORE/TERMINAL_STOP/INV_PROTECT），metric_type 仍是 4 族，新增 inventory；
+--     · 上一版的 TERMINAL_RULE 并入 intent_infer_conf 的 rule_id=100 两行，
+--       metric_source 收敛为 FLOW_STEP/INFERRED/DIAGNOSIS_FALLBACK/DEFAULT 四个取值。
+--   verdict 本身的判定逻辑本轮不动（阈值未定，不引入新行为），
+--   purpose_code/metric_type 只是说明性字段，未参与 verdict 计算。
 --   表已存在时 create table if not exists 不会改结构，先执行：
 --   alter table ad_ai_sig_ops_cal_outcome_df add columns (
---     metric_type string comment '评估指标 traffic/conversion/terminal_review，见头注释判定优先级'
---    ,metric_label string comment 'metric_type 的人类可读目的描述，来自 ad_ai_sig_ops_cal_metric_type_conf'
---    ,metric_source string comment 'metric_type 来源 FLOW_STEP/TERMINAL_RULE/DIAGNOSIS_FALLBACK/DEFAULT');
---   同时需先建好并写入种子数据：ad_ai_sig_ops_cal_metric_type_conf.sql、
---   ad_ai_sig_ops_cal_flow_metric_exception_conf.sql（本任务 2b 步、最终 join 都依赖这两张表）。
+--     metric_type string comment '判定规则族 traffic/conversion/terminal_review/inventory'
+--    ,metric_label string comment '动作目的（人类可读），来自 ad_ai_sig_ops_cal_metric_type_conf.purpose'
+--    ,metric_source string comment '目的来源 FLOW_STEP/INFERRED/DIAGNOSIS_FALLBACK/DEFAULT');
+--   同时需先建好并写入配置数据：ad_ai_sig_ops_cal_metric_type_conf.sql、
+--   ad_ai_sig_ops_cal_flow_step_eval_conf.sql、ad_ai_sig_ops_cal_intent_infer_conf.sql
+--   （本任务 2b 步、最终 join 都依赖这三张表）。旧表
+--   ad_ai_sig_ops_cal_flow_metric_exception_conf 已废弃，不再被引用。
 --
 -- 补充说明（上半部分“说明”未覆盖的两条）:
 --   5) 除 is_revoke=0、action_type<>'OTHER' 外，还排除 is_rhythm=1 的动作：
@@ -129,9 +139,9 @@ create table if not exists ad_ai_sig_ops_cal_outcome_df
 ,neg_click_share    double comment '否词类：同范围同一天被否的词，动作前窗口点击占范围点击的比例；非否词类为空'
 ,neg_cost           double comment '否词类：被否词动作前窗口花费'
 ,neg_orders         bigint comment '否词类：被否词动作前窗口订单'
-,metric_type        string comment '评估指标 traffic/conversion/terminal_review，见头注释判定优先级'
-,metric_label       string comment 'metric_type 的人类可读目的描述，来自 ad_ai_sig_ops_cal_metric_type_conf'
-,metric_source      string comment 'metric_type 来源 FLOW_STEP/TERMINAL_RULE/DIAGNOSIS_FALLBACK/DEFAULT'
+,metric_type        string comment '判定规则族 traffic/conversion/terminal_review/inventory，见头注释判定优先级'
+,metric_label       string comment '动作目的（人类可读），来自 ad_ai_sig_ops_cal_metric_type_conf.purpose'
+,metric_source      string comment '目的来源 FLOW_STEP/INFERRED/DIAGNOSIS_FALLBACK/DEFAULT'
 )
 comment '动作效果评估表（运营日历-效果配对）'
 partitioned by (ds string comment '快照日期')
@@ -221,41 +231,64 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_act as
 ;
 
 -- ---------------------------------------------------------------------------
--- 2b. metric：动作目的（metric_type）判定
+-- 2b. purpose：动作目的判定（先定 purpose_code，再查字典转 metric_type）
 --    判定优先级与 metric_source 取值见头注释"表结构变更（2026-12-10）"。
---    例外表关联拆成 e1/e2 两段，避免同一关联条件里出现 OR（ODPS JOIN 不支持 OR 条件）：
---      e1 按 (flow_id, step_no, action_type) 精确匹配 step_no 非空的例外行；
---      e2 按 (flow_id, action_type) 匹配 step_no 为空的"全流程通用"例外行（目前只有 BF_TRGT_04 一行）。
---    一个 action_id 在例外表里不会同时命中 e1 和 e2（表里不会给同一 flow_id+action_type
---    同时建 step_no 为空和非空两行），取 e1 优先只是写法上的保险，不代表真的会冲突。
+--    关联拆成 e1/e2 + ir_dir/ir_any 四段，避免同一关联条件里出现 OR（ODPS JOIN 不支持 OR 条件）：
+--      e1 按 (flow_id, step_no, action_type) 精确匹配 step_no 非空的流程行；
+--      e2 按 (flow_id, action_type) 匹配 step_no 留空的流程级行（BF_TRGT_01/02/03/04 等单原语流程）；
+--      ir_dir 匹配 action_direction 明确的推断规则（加价=放量、降价=降本、溢价升降）；
+--      ir_any 匹配 action_direction 不限的推断规则（暂停/否定=止损、新建=结构、开启=复投、预算±）。
+--    方向精确规则优先于方向不限规则：同一 action_type 若两者都存在，方向明确的更贴合动作本身。
+--    两段推断规则都用 row_number 取 rule_id 最大的一行，防止配置表新增重复行后这里 fan-out；
+--    enabled=0 的规则（目前是 rule_id=70 的引流 HYPOTHESIS）不参与，落回方向默认规则。
+--    condition_expr 非空的规则（需要对象状态判据，如新对象+低曝光+加价）本轮不接入本步：
+--    这些判据依赖 stage_df 和动作前窗口指标，等这条 HYPOTHESIS 验证通过后再统一接。
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_metric;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_metric as
     select a.action_id
           ,case
-               when e1.metric_type is not null then e1.metric_type
-               when e2.metric_type is not null then e2.metric_type
-               when a.action_type in ('PAUSE','ADD_NEGATIVE') then 'terminal_review'
+               when e1.purpose_code is not null then e1.purpose_code
+               when e2.purpose_code is not null then e2.purpose_code
+               when ir_dir.purpose_code is not null then ir_dir.purpose_code
+               when ir_any.purpose_code is not null then ir_any.purpose_code
                when a.flow_id is null and a.diagnosis_code = 'AD_TRAF_01'
-                    and a.action_type in ('BID_UP','ADD_TARGET') then 'traffic'
-               else 'conversion'
-           end as metric_type
+                    and a.action_type in ('BID_UP','ADD_TARGET') then 'TRAFFIC_NEW'
+               else 'CONV_COST'
+           end as purpose_code
           ,case
-               when e1.metric_type is not null or e2.metric_type is not null then 'FLOW_STEP'
-               when a.action_type in ('PAUSE','ADD_NEGATIVE') then 'TERMINAL_RULE'
+               when e1.purpose_code is not null or e2.purpose_code is not null then 'FLOW_STEP'
+               when ir_dir.purpose_code is not null or ir_any.purpose_code is not null then 'INFERRED'
                when a.flow_id is null and a.diagnosis_code = 'AD_TRAF_01'
                     and a.action_type in ('BID_UP','ADD_TARGET') then 'DIAGNOSIS_FALLBACK'
                else 'DEFAULT'
            end as metric_source
     from temp_ad_ai_sig_ops_cal_outcome_df_act a
-    left join (select flow_id, step_no, action_type, metric_type
-               from fenghuo_db.ad_ai_sig_ops_cal_flow_metric_exception_conf
+    left join (select flow_id, step_no, action_type, purpose_code
+               from fenghuo_db.ad_ai_sig_ops_cal_flow_step_eval_conf
                where step_no is not null) e1
       on  e1.flow_id = a.flow_id and e1.step_no = a.step_no and e1.action_type = a.action_type
-    left join (select flow_id, action_type, metric_type
-               from fenghuo_db.ad_ai_sig_ops_cal_flow_metric_exception_conf
+    left join (select flow_id, action_type, purpose_code
+               from fenghuo_db.ad_ai_sig_ops_cal_flow_step_eval_conf
                where step_no is null) e2
       on  e2.flow_id = a.flow_id and e2.action_type = a.action_type
+    left join (select action_type, action_direction, purpose_code
+               from (select action_type, action_direction, purpose_code
+                           ,row_number() over (partition by action_type, action_direction
+                                               order by rule_id desc) as rn
+                     from fenghuo_db.ad_ai_sig_ops_cal_intent_infer_conf
+                     where enabled = 1 and condition_expr is null
+                       and action_direction is not null) x
+               where rn = 1) ir_dir
+      on  ir_dir.action_type = a.action_type and ir_dir.action_direction = a.action_direction
+    left join (select action_type, purpose_code
+               from (select action_type, purpose_code
+                           ,row_number() over (partition by action_type order by rule_id desc) as rn
+                     from fenghuo_db.ad_ai_sig_ops_cal_intent_infer_conf
+                     where enabled = 1 and condition_expr is null
+                       and action_direction is null) y
+               where rn = 1) ir_any
+      on  ir_any.action_type = a.action_type
 ;
 
 -- ---------------------------------------------------------------------------
@@ -670,8 +703,8 @@ select /*+ mapjoin(w) */
          then nvl(ns.neg_clk,0) * 1.0 / pr.pre_clicks end                                 as neg_click_share
    ,case when a.action_type = 'ADD_NEGATIVE' then nvl(ns.neg_cost,0) end                  as neg_cost
    ,case when a.action_type = 'ADD_NEGATIVE' then nvl(ns.neg_ord,0) end                   as neg_orders
-   ,mt.metric_type
-   ,mc.metric_label
+   ,mc.metric_type
+   ,mc.purpose                                                                    as metric_label
    ,mt.metric_source
 from temp_ad_ai_sig_ops_cal_outcome_df_act a
 cross join temp_ad_ai_sig_ops_cal_outcome_df_win w
@@ -684,5 +717,5 @@ left join temp_ad_ai_sig_ops_cal_outcome_df_neg_share ns
        and ns.neg_scope_type = a.neg_scope_type and ns.neg_scope_id = a.neg_scope_id
        and ns.ad_str = a.ad_str and ns.win_days = w.win_days
 left join temp_ad_ai_sig_ops_cal_outcome_df_metric mt on mt.action_id = a.action_id
-left join fenghuo_db.ad_ai_sig_ops_cal_metric_type_conf mc on mc.metric_type = mt.metric_type
+left join fenghuo_db.ad_ai_sig_ops_cal_metric_type_conf mc on mc.purpose_code = mt.purpose_code
 ;

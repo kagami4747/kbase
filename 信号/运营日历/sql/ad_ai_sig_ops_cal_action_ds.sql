@@ -25,7 +25,7 @@
 -- Agent 关联: 日志行与 Agent 回写日志（record_type='ACTION'）按
 --         (租户, profile, 活动, 对象类型, 对象ID, 归一动作类型, 日期) 等值关联，
 --         再要求日志操作时间在 Agent 提交时间之后 -60 ~ +1800 秒，取时间差最小的一对（日志行、回写各只配一次）。
---         命中后 action_source='AGENT'，并带出 diagnosis_code/process_id/step_no/agent_log_id。
+--         命中后 action_source='AGENT'，并带出 diagnosis_code/flow_id/process_id/step_no/agent_log_id。
 -- ============================================================================
 
 create table if not exists ad_ai_sig_ops_cal_action_ds
@@ -81,6 +81,7 @@ create table if not exists ad_ai_sig_ops_cal_action_ds
 ,top_parent_asin    string comment '活动花费最大父ASIN'
 ,agent_log_id       string comment 'Agent回写日志关联键（命中时有值）'
 ,diagnosis_code     string comment '触发诊断编号（来自Agent回写日志）'
+,flow_id            string comment '处置流程模板编号，如 BF_TRGT_04（来自Agent回写日志）'
 ,process_id         string comment '处置流程实例ID（来自Agent回写日志）'
 ,step_no            int    comment '处置流程步骤（来自Agent回写日志）'
 ,raw_row_id         string comment '日志原始策略行标识 row_id'
@@ -333,7 +334,7 @@ from (
 drop table if exists temp_ad_ai_sig_ops_cal_action_ds_agent_key;
 create table if not exists temp_ad_ai_sig_ops_cal_action_ds_agent_key as
 select g.agent_log_id, g.tenant_id, g.profile_id, g.campaign_id, g.entity_type, g.entity_id, g.action_type
-      ,g.diagnosis_code, g.process_id, g.step_no
+      ,g.diagnosis_code, g.flow_id, g.process_id, g.step_no
       ,g.event_time_bj
       ,to_char(dateadd(to_date(g.event_date_bj,'yyyy-mm-dd'), d.off, 'dd'), 'yyyy-mm-dd') as join_date_bj
 from fenghuo_db.ad_ai_sig_ops_cal_agent_log_ds g
@@ -345,12 +346,12 @@ where g.ds between to_char(dateadd(to_date('${bizdate}','yyyymmdd'), -1, 'dd'), 
 
 drop table if exists temp_ad_ai_sig_ops_cal_action_ds_agent_hit;
 create table if not exists temp_ad_ai_sig_ops_cal_action_ds_agent_hit as
-select action_id, agent_log_id, diagnosis_code, process_id, step_no
+select action_id, agent_log_id, diagnosis_code, flow_id, process_id, step_no
 from (
-    select m.action_id, m.agent_log_id, m.diagnosis_code, m.process_id, m.step_no, m.diff_sec, m.rn_log
+    select m.action_id, m.agent_log_id, m.diagnosis_code, m.flow_id, m.process_id, m.step_no, m.diff_sec, m.rn_log
           ,row_number() over (partition by m.agent_log_id order by m.diff_sec) as rn_agent
     from (
-        select a.action_id, k.agent_log_id, k.diagnosis_code, k.process_id, k.step_no
+        select a.action_id, k.agent_log_id, k.diagnosis_code, k.flow_id, k.process_id, k.step_no
               ,abs(unix_timestamp(to_date(a.operation_time,'yyyy-mm-dd hh:mi:ss'))
                  - unix_timestamp(to_date(k.event_time_bj,'yyyy-mm-dd hh:mi:ss'))) as diff_sec
               ,row_number() over (partition by a.action_id
@@ -406,6 +407,7 @@ select
    ,r.top_asin, r.top_parent_asin
    ,h.agent_log_id
    ,h.diagnosis_code
+   ,h.flow_id
    ,h.process_id
    ,h.step_no
    ,r.row_id as raw_row_id

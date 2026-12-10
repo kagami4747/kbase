@@ -57,6 +57,7 @@ Agent 每做一件事，追加一行；数仓不会改它。两张表会读它�
 | `review_mode` | 必填 | 空 | `SUGGEST_ONLY/HUMAN_CONFIRMED/AUTO` |
 | `reviewer` | `HUMAN_CONFIRMED` 时必填 | 空 | |
 | `diagnosis_code` | 触发了诊断则填 | 建议填 | 如 `AD_TRAF_01` |
+| `flow_id` | 属于某流程则填 | **必填** | 处置流程**模板**编号，如 `BF_TRGT_04`、`CF_PROB_01`；与 `process_id`（流程**实例**ID）是两个概念，不能互相推导，见 3.2.1 |
 | `process_id` | 属于某流程则填 | **必填** | 处置流程实例ID |
 | `step_no` | 属于某流程则填 | **必填** | 当前步骤，从 1 开始 |
 | `process_status` | 属于某流程则填 | **必填** | `RUNNING/FINISHED/HANDOVER` |
@@ -64,7 +65,16 @@ Agent 每做一件事，追加一行；数仓不会改它。两张表会读它�
 | `observe_until` | 进入观察期时填 | 进入观察期时填 | 观察期截止日，**站点当地日期** `yyyy-mm-dd` |
 | `agent_run_id` | 必填 | 必填 | Agent 本次运行ID，用于追踪 |
 
-不属于任何流程的单次动作（例如运营让 Agent 直接改一个出价），`process_id/step_no/process_status/diagnosis_code` 留空；这类记录**不会出现在日历表的流程状态里**，只会让动作表标出 `AGENT`。
+不属于任何流程的单次动作（例如运营让 Agent 直接改一个出价），`flow_id/process_id/step_no/process_status/diagnosis_code` 留空；这类记录**不会出现在日历表的流程状态里**，只会让动作表标出 `AGENT`。
+
+### 3.2.1 `flow_id` 为什么不能从别的字段推出来
+
+`diagnosis_code` 回答"为什么触发"，`flow_id` 回答"走的是哪个处置流程"，两者不是一一对应：
+
+- 同一诊断可能喂给不同流程，或被流程内部移交：`AD_PERF_01`/`AD_PERF_02` 既可能走 `BF_TRGT_01`，也可能按"例外"移交进 `CF_PROB_01`（见《广告策略引擎-处置层框架设计》§4.1 的 `exceptions.handover`）；
+- 同一动作原语在不同流程、不同步骤里的评估方式不同：`BID_UP` 在 `BF_TRGT_02`（放量提价）按转化评估，在 `BF_TRGT_04`（冷启动提价）按流量评估；`CF_PROB_01` 走到状态 S5 时同样是 `BID_UP` + 按流量评估，但它的入口诊断是收缩类的 `AD_PERF_01/02`——如果试图从 `diagnosis_code` 反推评估方式，这一步会被反推错。
+
+所以 `flow_id` 必须由 Agent 直接提供（它知道自己当前在执行哪个流程），不能由数仓下游从 `diagnosis_code` 或 `action_type` 反推。取值就是处置流程编号本身（`BF_XXXX_NN` / `CF_XXXX_NN`），与业务说明、执行规格 frontmatter 里的 `flow_id` 同一套编号，见《广告策略引擎-处置层框架设计》§5 流程目录。
 
 ### 3.3 `flow_event` 与 `process_status` 的对应
 
@@ -95,6 +105,8 @@ Agent 每做一件事，追加一行；数仓不会改它。两张表会读它�
 | BF_TERM_01 | `SEARCH_TERM`、`SEARCH_ASIN` | `CAMPAIGN`（暂挂活动） | 活动ID |
 | CF_PROB_01、CF_OPPT_01、CF_OPPT_02 | 组合流程 `scope: ASIN_TERM`（推广ASIN × 词，跨活动） | **暂无对应层级** | — |
 | 不属于任何流程的单次动作 | — | 同动作表规则：`entity_type` 为 `KEYWORD/PRODUCT_TARGETING` 且动作为竞价或暂停/开启 → `TARGET`，其余 → `CAMPAIGN` | 对应ID |
+
+`flow_id` 不需要这张映射表：它直接取上表最左列的流程编号本身（如 `BF_TRGT_04`），由 Agent 在写入时原样带上。
 
 要点：
 
@@ -127,17 +139,18 @@ Agent 每做一件事，追加一行；数仓不会改它。两张表会读它�
     "process_status":{"enum": ["RUNNING","FINISHED","HANDOVER"]},
     "flow_event":   {"enum": ["ACTION","START","ADVANCE","FINISH_RECOVERED","FINISH_NO_EFFECT","FINISH_WORSENED","HANDOVER"]},
     "observe_until":{"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
-    "step_no":      {"type": "integer", "minimum": 1}
+    "step_no":      {"type": "integer", "minimum": 1},
+    "flow_id":      {"type": "string", "minLength": 1}
   },
   "allOf": [
     {"if":   {"properties": {"record_type": {"const": "ACTION"}}},
      "then": {"required": ["campaign_id","entity_type","entity_id","action_type","exec_status","review_mode"],
               "properties": {"flow_event": {"const": "ACTION"}}}},
     {"if":   {"properties": {"record_type": {"const": "FLOW_EVENT"}}},
-     "then": {"required": ["process_id","step_no","process_status","flow_event"],
+     "then": {"required": ["process_id","step_no","process_status","flow_event","flow_id"],
               "properties": {"flow_event": {"not": {"const": "ACTION"}}}}},
     {"if":   {"required": ["process_id"]},
-     "then": {"required": ["step_no","process_status"]}},
+     "then": {"required": ["step_no","process_status","flow_id"]}},
     {"if":   {"properties": {"review_mode": {"const": "HUMAN_CONFIRMED"}}, "required": ["review_mode"]},
      "then": {"required": ["reviewer"]}}
   ]
@@ -153,6 +166,7 @@ Agent 每做一件事，追加一行；数仓不会改它。两张表会读它�
 | 3 | 同一 `process_id` 的 `step_no` 不得小于已写入的最大值 | 拒绝，除非是重试同一条（`agent_log_id` 相同） |
 | 4 | `ACTION` 的 `entity_id` 非空；新增类动作必须是接口返回的新ID | 拒绝 |
 | 5 | `obj_type/obj_id` 与流程定义的对象层级一致 | 拒绝 |
+| 6 | `process_id` 非空但 `flow_id` 为空，或 `flow_id` 不是已发布的处置流程编号（见《广告策略引擎-处置层框架设计》§5 流程目录） | 拒绝 |
 
 ## 6. 幂等与重试
 
@@ -174,6 +188,7 @@ MaxCompute 表没有唯一约束，同一条记录写两次就是两行。
 | 5 | 同一 `process_id` 的 `step_no` 倒退 | 弱 |
 | 6 | `process_status='RUNNING'` 且 `observe_until` 已过期超过 7 天、之后再无记录 | 弱（疑似漏写结束事件） |
 | 7 | `ACTION` 行在动作表里 3 天内仍未匹配到日志行（`exec_status` 为 SUCCESS） | 弱（疑似关联键写错或接口未真正生效） |
+| 8 | `process_id` 非空但 `flow_id` 为空 | 强，阻断 |
 
 ## 8. 已知限制
 
@@ -191,3 +206,4 @@ MaxCompute 表没有唯一约束，同一条记录写两次就是两行。
 | 3 | 第 4 节的流程→对象层级映射由谁维护、放哪；三个组合流程（`ASIN_TERM`）是否要让日历表支持 |
 | 4 | `agent_log_id` 的序号由谁维护（写入工具还是 Agent 运行时） |
 | 5 | **流程进度的口径**：处置层框架 2.4 节写“流程进度由对象的实际状态和完整操作日志推导，不使用流程实例自己的步骤计数”，而 2.2 节又写“从运营日历取流程实例状态”。本表的 `step_no`、`process_status` 是 Agent 视角的记录，日历表据此给出 `flow_*`。两者冲突时（如运营手动干预后），建议以操作日志推导为准，`flow_*` 只用于“是否在观察期”和追溯；需要框架设计方确认 |
+| 6 | `flow_id` 写入时是否需要校验属于《广告策略引擎-处置层框架设计》§5 流程目录中状态为“启用”的编号，还是任意已定义编号（含“暂缓”状态）均可接受 |

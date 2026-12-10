@@ -2,30 +2,13 @@
 -- 表名  : ad_ai_sig_ops_cal_agent_log_ds
 -- 中文名: 运营日历-Agent 回写日志表
 -- 粒度  : Agent 每产生一次“动作”或“处置流程状态变化”，追加一行
--- 写入  : 由 Agent 服务追加写入（insert into），数仓日任务只读，不覆盖、不更新
 -- 分区  : ds = 事件日期（北京时间 yyyymmdd）
--- 两类记录（record_type）:
---   ACTION      Agent 对广告对象执行了一次动作。动作表 ad_ai_sig_ops_cal_action_ds 按关联键匹配，
---               补 action_source='AGENT' 与诊断/流程信息。
---   FLOW_EVENT  处置流程实例的状态变化（开始、推进、观察期结束、恢复/无效/变差、移交），
---               没有对应的广告动作也要写。日历表 ad_ai_sig_ops_cal_timeline_df 用它还原每天的流程状态。
--- 为什么单独建表、且动作与流程状态共用一张:
---   1) 动作表、日历表每天 insert overwrite 当天分区，Agent 直接回填会在重跑时丢失；
---      MaxCompute 普通表没有行级 UPDATE；
---   2) 流程状态里的 process_id / step_no 与动作回执是同一份数据（同一个动作带着它所在的流程和步骤）；
---      但“实例结束、移交”不是动作，所以需要 FLOW_EVENT 这类无动作记录。一次写入、一个权限、一套时间线；
---   3) Agent 只需要追加写入权限。
--- 动作关联键（ACTION 行，与动作表匹配用）:
---   等值：tenant_id + profile_id + campaign_id + entity_type + entity_id + action_type + 日期(event_date_bj 或次日)
---   时间：日志 operation_time 在 event_time_bj 之后 -60 ~ +1800 秒
---   Agent 必须在“调用接口并拿到返回结果之后”写入，保证 entity_id 已知（新增类动作的 entity_id 是接口返回的新对象ID）。
---   action_type 取值与动作表一致：BID_UP/BID_DOWN/BUDGET_UP/BUDGET_DOWN/SET_PLACEMENT_BID/
---   ADD_NEGATIVE/ADD_TARGET/CREATE/PAUSE/ENABLE。
--- 流程状态键（日历表用）:
---   tenant_id + profile_id + obj_type + obj_id（= 处置流程所属对象，规则同动作表 obj_type/obj_id：
---   CAMPAIGN 或 TARGET），取截至当天的最近一条带 process_id 的记录。
---   obj_type/obj_id 是流程对象，可能不同于动作的 entity（例如活动层流程对其下的投放词调价）。
---   逐字段的必填规则、校验 schema、写入时机见知识库文档《Agent写入契约_agent_log_ds》。
+-- 定位  : Agent 追加写入，数仓日任务只读、不覆盖不更新。record_type=ACTION 供动作表
+--         ad_ai_sig_ops_cal_action_ds 关联，补全 action_source='AGENT' 与诊断/流程信息；
+--         record_type=FLOW_EVENT 供日历表 ad_ai_sig_ops_cal_timeline_df 还原每天的流程状态，
+--         没有对应广告动作也要写。
+-- 口径  : 逐字段必填规则、关联键、obj_type/obj_id 映射、flow_id 取值等
+--         详见知识库文档《Agent写入契约_agent_log_ds》，不在此重复。
 -- ============================================================================
 
 create table if not exists ad_ai_sig_ops_cal_agent_log_ds
@@ -47,6 +30,7 @@ create table if not exists ad_ai_sig_ops_cal_agent_log_ds
 ,event_time_bj         string comment '事件时间（北京 yyyy-mm-dd hh24:mi:ss）；ACTION 为提交时间'
 ,event_date_bj         string comment '事件日期（北京 yyyy-mm-dd）'
 ,diagnosis_code        string comment '触发诊断编号'
+,flow_id               string comment '处置流程模板编号，如 BF_TRGT_04/CF_PROB_01，对应处置流程执行规格 frontmatter 的 flow_id；与 process_id（流程实例ID）是两个概念，不能互相推导。process_id 非空则必填'
 ,process_id            string comment '处置流程实例ID'
 ,step_no               int    comment '处置流程步骤'
 ,process_status        string comment '流程状态 RUNNING/FINISHED/HANDOVER'

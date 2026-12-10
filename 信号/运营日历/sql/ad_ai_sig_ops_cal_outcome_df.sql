@@ -61,6 +61,15 @@
 --   NOT_EVALUABLE   意图是 EXTERNAL（指标不在本表计算范围内，如库存保护的断货天数）
 -- ============================================================================
 
+-- 关闭 CBO 自动把参与 join 的表转成 mapjoin。
+--   本任务的 pre / post / base / neg_share 四步都是"等值键 + 日期区间"：
+--   tenant_id / profile_id / obj_key 三列等值，再加 d 的区间条件。
+--   这类 join 用普通 hash join 即可，不需要 mapjoin。
+--   一旦被转成 mapjoin，act2（近 45 天全租户动作）远超小表内存上限，报：
+--   ODPS-0123065: Hash Join Cursor small table exceeds limitation, limit: 671088640。
+--   （event_df 里的 mapjoin 是另一回事：那里的日期维表只有 12,053 行，加 hint 是对的。）
+set odps.optimizer.cbo.rule.filter.black=hj;
+
 create table if not exists ad_ai_sig_ops_cal_outcome_df
 (
  action_id            string comment '动作ID，关联 ad_ai_sig_ops_cal_action_ds'
@@ -390,7 +399,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_perf_obj as
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_pre;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_pre as
-    select /*+ mapjoin(a) */ a.action_id
+    select a.action_id
           ,sum(p.impr)  as pre_impr
           ,sum(p.clk)   as pre_clicks
           ,sum(p.cost)  as pre_cost
@@ -413,7 +422,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_pre as
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_post;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_post as
-    select /*+ mapjoin(a) */ a.action_id
+    select a.action_id
           ,sum(p.impr)  as post_impr
           ,sum(p.clk)   as post_clicks
           ,sum(p.cost)  as post_cost
@@ -456,7 +465,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_base_daily as
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_base;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_base as
-    select /*+ mapjoin(a) */ a.action_id
+    select a.action_id
           ,sum(case when b.d <= dateadd(a.ad, -1, 'dd') then b.impr  else 0 end) as pre_impr
           ,sum(case when b.d <= dateadd(a.ad, -1, 'dd') then b.clk   else 0 end) as pre_clicks
           ,sum(case when b.d <= dateadd(a.ad, -1, 'dd') then b.cost  else 0 end) as pre_cost
@@ -483,7 +492,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_base as
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_neg_share;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_neg_share as
-    select /*+ mapjoin(a) */ a.tenant_id, a.profile_id, a.neg_scope_type, a.neg_scope_id, a.ad_str
+    select a.tenant_id, a.profile_id, a.neg_scope_type, a.neg_scope_id, a.ad_str
           ,sum(p.clk)  as neg_clk
           ,sum(p.cost) as neg_cost
           ,sum(p.ord)  as neg_ord

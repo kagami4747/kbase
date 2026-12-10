@@ -81,10 +81,10 @@ create table if not exists ad_ai_sig_ops_cal_action_ds
 ,top_parent_asin    string comment '活动花费最大父ASIN'
 ,agent_log_id       string comment 'Agent回写日志关联键（命中时有值）'
 ,diagnosis_code     string comment '触发诊断编号（来自Agent回写日志）'
-,flow_id            string comment '处置流程模板编号，如 BF_TRGT_04（来自Agent回写日志）'
 ,process_id         string comment '处置流程实例ID（来自Agent回写日志）'
 ,step_no            int    comment '处置流程步骤（来自Agent回写日志）'
 ,raw_row_id         string comment '日志原始策略行标识 row_id'
+,flow_id            string comment '处置流程模板编号，如 BF_TRGT_04（来自Agent回写日志）。物理表由早期脚本创建、后用 alter 追加，所以列在末尾；写入顺序必须与建表顺序一致'
 )
 comment '运营日历-动作事件明细表（日增量）'
 partitioned by (ds string comment '日期分区，等于操作日志分区（北京日期 yyyymmdd）')
@@ -407,10 +407,10 @@ select
    ,r.top_asin, r.top_parent_asin
    ,h.agent_log_id
    ,h.diagnosis_code
-   ,h.flow_id
    ,h.process_id
    ,h.step_no
    ,r.row_id as raw_row_id
+   ,h.flow_id
 from temp_ad_ai_sig_ops_cal_action_ds_res r
 left join temp_ad_ai_sig_ops_cal_action_ds_agent_hit h
   on r.action_id = h.action_id

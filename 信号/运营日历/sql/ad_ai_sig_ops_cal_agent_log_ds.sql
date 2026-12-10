@@ -30,7 +30,6 @@ create table if not exists ad_ai_sig_ops_cal_agent_log_ds
 ,event_time_bj         string comment '事件时间（北京 yyyy-mm-dd hh24:mi:ss）；ACTION 为提交时间'
 ,event_date_bj         string comment '事件日期（北京 yyyy-mm-dd）'
 ,diagnosis_code        string comment '触发诊断编号'
-,flow_id               string comment '处置流程模板编号，如 BF_TRGT_04/CF_PROB_01，对应处置流程执行规格 frontmatter 的 flow_id；与 process_id（流程实例ID）是两个概念，不能互相推导。process_id 非空则必填'
 ,process_id            string comment '处置流程实例ID'
 ,step_no               int    comment '处置流程步骤'
 ,process_status        string comment '流程状态 RUNNING/FINISHED/HANDOVER'
@@ -40,6 +39,7 @@ create table if not exists ad_ai_sig_ops_cal_agent_log_ds
 ,exec_result           string comment '接口返回或失败原因'
 ,review_mode           string comment '执行方式 SUGGEST_ONLY/HUMAN_CONFIRMED/AUTO'
 ,reviewer              string comment '人工确认人（HUMAN_CONFIRMED 时）'
+,flow_id               string comment '处置流程模板编号，如 BF_TRGT_04/CF_PROB_01，对应处置流程执行规格 frontmatter 的 flow_id；与 process_id（流程实例ID）是两个概念，不能互相推导。process_id 非空则必填。物理表由早期脚本创建、后用 alter 追加，所以列在末尾'
 )
 comment '运营日历-Agent回写日志表（Agent追加写入）'
 partitioned by (ds string comment '事件日期（北京 yyyymmdd）')

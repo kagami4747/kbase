@@ -590,7 +590,21 @@ select s.action_id, s.tenant_id, s.profile_id, s.campaign_id, s.entity_type, s.e
       ,s.neg_ord                                                    as neg_orders
 from (
   -- 中间层：把 delta / base_delta 合成 lift、按方向归一、算门槛是否被击穿
-  select s0.*
+  select s0.action_id, s0.tenant_id, s0.profile_id, s0.campaign_id, s0.entity_type, s0.entity_id
+        ,s0.action_type, s0.action_direction, s0.action_source, s0.ad_str, s0.ad
+        ,s0.intent_code, s0.intent_name, s0.primary_metric, s0.metric_direction, s0.metric_scope
+        ,s0.verdict_mode, s0.metric_source, s0.perf_level
+        ,s0.pre_days, s0.post_days, s0.attr_days, s0.eval_days
+        ,s0.absolute_th, s0.achieve_th, s0.harm_th, s0.min_impr
+        ,s0.guardrail_metric, s0.guardrail_direction, s0.guardrail_th
+        ,s0.max_d
+        ,s0.pre_impr, s0.pre_clicks, s0.pre_cost, s0.pre_orders, s0.pre_sales
+        ,s0.post_impr, s0.post_clicks, s0.post_cost, s0.post_orders, s0.post_sales
+        ,s0.pre_acos, s0.post_acos
+        ,s0.pre_value, s0.post_value
+        ,s0.base_pre_ord, s0.base_post_ord
+        ,s0.delta_pct, s0.base_delta_pct, s0.guardrail_delta_pct
+        ,s0.neg_clk, s0.neg_cost, s0.neg_ord
         ,s0.delta_pct - nvl(s0.base_delta_pct, 0)                     as lift_pct
         ,case when s0.metric_direction = 'UP'
               then s0.delta_pct - nvl(s0.base_delta_pct, 0)

@@ -462,26 +462,39 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_base_daily as
 -- 7. base：全店同期基线的前后汇总
 --    窗口与对象侧严格对齐：[ad - pre_days, ad - 1] 与 [ad + 1, ad + post_days]。
 --    （上一版基线 post 从 ad 起算、包含动作当天，与对象侧差 1 天，本版已修。）
+--    性能（防数据倾斜）：基线只取决于 (租户, 动作日, pre_days, post_days)，与具体动作无关。
+--    原写法按 action_id 分组、join 条件只有 tenant_id 一个等值键，大租户（占全部动作约 9 成）的
+--    数百万条动作全部落到同一个 reducer，每条都和该租户全部日行逐行比范围条件，极慢。
+--    现改为先对 (租户, 动作日, pre_days, post_days) 去重，只对去重后的组合（至多几万行）算基线，
+--    最终结果表再按同一组合回挂；pre_days/post_days 为空的意图（INV_PROTECT）在原写法里
+--    日期运算为空、不命中任何基线行，新写法等值条件遇空同样不命中，结果一致（基线列为 NULL）。
 -- ---------------------------------------------------------------------------
+drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_base_key;
+create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_base_key as
+    select distinct tenant_id, ad, pre_days, post_days
+    from temp_ad_ai_sig_ops_cal_outcome_df_act2
+    where pre_days is not null and post_days is not null
+;
+
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_base;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_base as
-    select a.action_id
-          ,sum(case when b.d <= dateadd(a.ad, -1, 'dd') then b.impr  else 0 end) as pre_impr
-          ,sum(case when b.d <= dateadd(a.ad, -1, 'dd') then b.clk   else 0 end) as pre_clicks
-          ,sum(case when b.d <= dateadd(a.ad, -1, 'dd') then b.cost  else 0 end) as pre_cost
-          ,sum(case when b.d <= dateadd(a.ad, -1, 'dd') then b.ord   else 0 end) as pre_ord
-          ,sum(case when b.d <= dateadd(a.ad, -1, 'dd') then b.sales else 0 end) as pre_sales
-          ,sum(case when b.d >= dateadd(a.ad,  1, 'dd') then b.impr  else 0 end) as post_impr
-          ,sum(case when b.d >= dateadd(a.ad,  1, 'dd') then b.clk   else 0 end) as post_clicks
-          ,sum(case when b.d >= dateadd(a.ad,  1, 'dd') then b.cost  else 0 end) as post_cost
-          ,sum(case when b.d >= dateadd(a.ad,  1, 'dd') then b.ord   else 0 end) as post_ord
-          ,sum(case when b.d >= dateadd(a.ad,  1, 'dd') then b.sales else 0 end) as post_sales
-    from temp_ad_ai_sig_ops_cal_outcome_df_act2 a
+    select k.tenant_id, k.ad, k.pre_days, k.post_days
+          ,sum(case when b.d <= dateadd(k.ad, -1, 'dd') then b.impr  else 0 end) as pre_impr
+          ,sum(case when b.d <= dateadd(k.ad, -1, 'dd') then b.clk   else 0 end) as pre_clicks
+          ,sum(case when b.d <= dateadd(k.ad, -1, 'dd') then b.cost  else 0 end) as pre_cost
+          ,sum(case when b.d <= dateadd(k.ad, -1, 'dd') then b.ord   else 0 end) as pre_ord
+          ,sum(case when b.d <= dateadd(k.ad, -1, 'dd') then b.sales else 0 end) as pre_sales
+          ,sum(case when b.d >= dateadd(k.ad,  1, 'dd') then b.impr  else 0 end) as post_impr
+          ,sum(case when b.d >= dateadd(k.ad,  1, 'dd') then b.clk   else 0 end) as post_clicks
+          ,sum(case when b.d >= dateadd(k.ad,  1, 'dd') then b.cost  else 0 end) as post_cost
+          ,sum(case when b.d >= dateadd(k.ad,  1, 'dd') then b.ord   else 0 end) as post_ord
+          ,sum(case when b.d >= dateadd(k.ad,  1, 'dd') then b.sales else 0 end) as post_sales
+    from temp_ad_ai_sig_ops_cal_outcome_df_base_key k
     join temp_ad_ai_sig_ops_cal_outcome_df_base_daily b
-      on  b.tenant_id = a.tenant_id
-     and b.d >= dateadd(a.ad, -a.pre_days, 'dd')
-     and b.d <= dateadd(a.ad, a.post_days, 'dd')
-    group by a.action_id
+      on  b.tenant_id = k.tenant_id
+     and b.d >= dateadd(k.ad, -k.pre_days, 'dd')
+     and b.d <= dateadd(k.ad, k.post_days, 'dd')
+    group by k.tenant_id, k.ad, k.pre_days, k.post_days
 ;
 
 -- ---------------------------------------------------------------------------
@@ -725,7 +738,9 @@ from (
     from temp_ad_ai_sig_ops_cal_outcome_df_act2 a
     left join temp_ad_ai_sig_ops_cal_outcome_df_pre  pr on pr.action_id = a.action_id
     left join temp_ad_ai_sig_ops_cal_outcome_df_post po on po.action_id = a.action_id
-    left join temp_ad_ai_sig_ops_cal_outcome_df_base b  on b.action_id  = a.action_id
+    left join temp_ad_ai_sig_ops_cal_outcome_df_base b
+           on  b.tenant_id = a.tenant_id and b.ad = a.ad
+           and b.pre_days  = a.pre_days  and b.post_days = a.post_days
     left join temp_ad_ai_sig_ops_cal_outcome_df_data_cut dc on dc.tenant_id = a.tenant_id
     left join temp_ad_ai_sig_ops_cal_outcome_df_neg_share ns
            on  ns.tenant_id = a.tenant_id and ns.profile_id = a.profile_id

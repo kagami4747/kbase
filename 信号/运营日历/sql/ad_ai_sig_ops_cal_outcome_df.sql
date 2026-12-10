@@ -6,7 +6,7 @@
 -- 上游  : fenghuo_db.ad_ai_sig_ops_cal_action_ds（近 45 天分区）
 --         fenghuo_db.adv_eva_amzn_target_df（投放对象效果，快照）
 --         fenghuo_db.adv_eva_amzn_sku_df（活动效果 + 全店同期基准，快照）
---         fenghuo_db.ad_ai_cdm_dwd_sp_adgroup_adproduct_searchterm_ds（SP 搜索词日表现，仅 ADD_NEGATIVE 算“被否词占比”用）
+--         fenghuo_db.adv_eva_amzn_term_df（搜索词日表现，快照，含 SP/SB；仅 ADD_NEGATIVE 算“被否词占比”用）
 -- 下游  : ad_ai_sig_ops_cal_memory_df / 信号层 S7 校准 / 知识库策略优化
 -- 临时表: temp_ad_ai_sig_ops_cal_outcome_df_xxx，每次先 drop 再 create（按天调度，前一天的临时表被当天任务自动清理）；
 --         同名临时表不分区，并行回填多个 bizdate 会互相覆盖，回填请串行
@@ -49,6 +49,14 @@
 --     neg_click_share double comment '否词类：被否词动作前点击占范围点击的比例'
 --    ,neg_cost double comment '否词类：被否词动作前花费'
 --    ,neg_orders bigint comment '否词类：被否词动作前订单');
+--
+-- 数据源变更（2026-12-09）：被否词占比的搜索词数据由 ad_ai_cdm_dwd_sp_adgroup_adproduct_searchterm_ds
+--   改为 adv_eva_amzn_term_df。表结构不变，不需要 alter。
+--   影响：1) 搜索词订单与 target_df/sku_df 同口径，neg_orders 比旧表偏高（单日核对约 +27%）；
+--         2) 点击/花费基本不变（约 0.1%），neg_click_share 变化很小；
+--         3) SB 否词现在也能取到词，原先判 INCONCLUSIVE 的 SB 否词可能改判，verdict 分布会变，
+--            memory_df / S7 校准用历史分区对比时注意口径切换点。
+--   上线前确认：term_df 的 ds=bizdate 分区产出时间早于本任务（只验证过 ds=20261208 有数据）。
 --
 -- 补充说明（上半部分“说明”未覆盖的两条）:
 --   5) 除 is_revoke=0、action_type<>'OTHER' 外，还排除 is_rhythm=1 的动作：
@@ -198,14 +206,19 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_act as
 --      只抽取动作里出现过的广告组。键 tenant|profile|AD_GROUP|ad_group_id。
 --      否词(广告活动) 的范围是活动，直接用上面的 CAMPAIGN 段。
 --      AD_GROUP 不进第 6 步 base_daily（只取 CAMPAIGN 层），不会重复计全店。
---    第四、五段 SEARCH_TERM（仅供 ADD_NEGATIVE 算被否词占比，不是效果对象）：取 SP 搜索词日表现，ds 即报表日期
---      （已用 target_df 同日花费核对：去重后相差约 2%，两者对得上）。
---      ⚠ 搜索词表粒度是“广告组×广告产品×关键词×搜索词”，同一搜索词的花费/点击/订单
---        会按广告产品数重复出现（实测 13571 组重复，值完全相同），直接 sum 会放大数倍到数十倍。
---        所以先按 (广告组, 关键词ID, 搜索词, 日) 取 max 去重，再汇总到 (范围, 词, 日)。
+--    第四、五段 SEARCH_TERM（仅供 ADD_NEGATIVE 算被否词占比，不是效果对象）：取 adv_eva_amzn_term_df
+--      搜索词日表现。它是快照表：取 ds='${bizdate}' 这一个分区，分区内含全量历史（report_date 从 2024-01 起），
+--      按 report_date 过滤取近 80 天，与上面 TARGET/CAMPAIGN 段的取法一致。
+--      粒度是“广告组×投放词(target_id)×搜索词×日”，没有广告产品这一维，不会像旧表那样按广告产品数重复，
+--      所以不需要先 max 去重，直接汇总到 (范围, 词, 日)。
+--      （2026-12-09 由 ad_ai_cdm_dwd_sp_adgroup_adproduct_searchterm_ds 切换而来。2026-11-20 单日核对：
+--        SP 花费/点击与旧表去重后相差约 0.1%，订单与 sku_df 同口径、比旧表高约 27%（旧表按报表日落分区，归因未成熟，
+--        该解释未验证）；曝光比旧表高约 9%，原因未查。）
 --      只抽取第 2 步动作里出现过的 (范围, 词)，范围分广告组/活动两种，取数窗口 80 天
---      （表生命周期 90 天；动作最早 45 天前 + 前窗 28 天 = 73 天）。
---      该表只有 SP，SB/SD 的否词在此取不到数，会判 INCONCLUSIVE。
+--      （动作最早 45 天前 + 前窗 28 天 = 73 天，留余量）。
+--      该表含 SP 和 SB（advertising_type 为 商品推广/品牌推广），这里不按广告类型过滤，SB 的否词也能算占比；
+--      SD 在表里没有，SD 的否词在此取不到数，会判 INCONCLUSIVE。
+--      SB 否词的占比口径未单独验证（只核对过 SP 的数值）。
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_perf_obj;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_perf_obj as
@@ -257,49 +270,43 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_perf_obj as
       and s.report_date >= dateadd(to_date('${bizdate}','yyyymmdd'), -180, 'dd')
     group by s.tenant_id, s.profile_id, s.ad_group_id, to_date(to_char(s.report_date,'yyyy-mm-dd'), 'yyyy-mm-dd')
     union all
-    select tenant_id, profile_id
-          ,concat_ws('|', tenant_id, profile_id, 'SEARCH_TERM', 'AD_GROUP', ad_group_id, term) as obj_key
+    select s.tenant_id, s.profile_id
+          ,concat_ws('|', s.tenant_id, s.profile_id, 'SEARCH_TERM', 'AD_GROUP', s.ad_group_id, lower(trim(s.search_term))) as obj_key
           ,'SEARCH_TERM' as perf_level
-          ,d
-          ,sum(impr) as impr, sum(clk) as clk, cast(sum(cost) as double) as cost, sum(ord) as ord, cast(sum(sales) as double) as sales
-    from (
-        select s.tenant_id, s.profile_id, s.ad_group_id, lower(trim(s.search_term)) as term, s.keyword_id
-              ,to_date(s.ds, 'yyyymmdd') as d
-              ,max(s.impressions) as impr, max(s.clicks) as clk, max(s.cost) as cost
-              ,max(s.purchases) as ord, max(s.sale_amt) as sales
-        from fenghuo_db.ad_ai_cdm_dwd_sp_adgroup_adproduct_searchterm_ds s
-        join (select distinct tenant_id, profile_id, neg_scope_id, neg_term
-              from temp_ad_ai_sig_ops_cal_outcome_df_act
-              where neg_scope_type = 'AD_GROUP' and neg_scope_id is not null and neg_term is not null) k
-          on  s.tenant_id = k.tenant_id and s.profile_id = k.profile_id
-         and  s.ad_group_id = k.neg_scope_id and lower(trim(s.search_term)) = k.neg_term
-        where s.ds >= to_char(dateadd(to_date('${bizdate}','yyyymmdd'), -80, 'dd'), 'yyyymmdd')
-          and s.ds <= '${bizdate}'
-        group by s.tenant_id, s.profile_id, s.ad_group_id, lower(trim(s.search_term)), s.keyword_id, to_date(s.ds, 'yyyymmdd')
-    ) x
-    group by tenant_id, profile_id, ad_group_id, term, d
+          ,to_date(to_char(s.report_date,'yyyy-mm-dd'), 'yyyy-mm-dd') as d
+          ,sum(s.impressions) as impr
+          ,sum(s.clicks)      as clk
+          ,cast(sum(s.cost) as double)     as cost
+          ,sum(s.order_cnt)   as ord
+          ,cast(sum(s.sale_amt) as double) as sales
+    from fenghuo_db.adv_eva_amzn_term_df s
+    inner join (select distinct tenant_id, profile_id, neg_scope_id, neg_term
+                from temp_ad_ai_sig_ops_cal_outcome_df_act
+                where neg_scope_type = 'AD_GROUP' and neg_scope_id is not null and neg_term is not null) k
+      on  s.tenant_id = k.tenant_id and s.profile_id = k.profile_id
+     and  s.ad_group_id = k.neg_scope_id and lower(trim(s.search_term)) = k.neg_term
+    where s.ds = '${bizdate}'
+      and s.report_date >= dateadd(to_date('${bizdate}','yyyymmdd'), -80, 'dd')
+    group by s.tenant_id, s.profile_id, s.ad_group_id, lower(trim(s.search_term)), to_date(to_char(s.report_date,'yyyy-mm-dd'), 'yyyy-mm-dd')
     union all
-    select tenant_id, profile_id
-          ,concat_ws('|', tenant_id, profile_id, 'SEARCH_TERM', 'CAMPAIGN', campaign_id, term) as obj_key
+    select s.tenant_id, s.profile_id
+          ,concat_ws('|', s.tenant_id, s.profile_id, 'SEARCH_TERM', 'CAMPAIGN', s.campaign_id, lower(trim(s.search_term))) as obj_key
           ,'SEARCH_TERM' as perf_level
-          ,d
-          ,sum(impr) as impr, sum(clk) as clk, cast(sum(cost) as double) as cost, sum(ord) as ord, cast(sum(sales) as double) as sales
-    from (
-        select s.tenant_id, s.profile_id, s.campaign_id, s.ad_group_id, lower(trim(s.search_term)) as term, s.keyword_id
-              ,to_date(s.ds, 'yyyymmdd') as d
-              ,max(s.impressions) as impr, max(s.clicks) as clk, max(s.cost) as cost
-              ,max(s.purchases) as ord, max(s.sale_amt) as sales
-        from fenghuo_db.ad_ai_cdm_dwd_sp_adgroup_adproduct_searchterm_ds s
-        join (select distinct tenant_id, profile_id, neg_scope_id, neg_term
-              from temp_ad_ai_sig_ops_cal_outcome_df_act
-              where neg_scope_type = 'CAMPAIGN' and neg_scope_id is not null and neg_term is not null) k
-          on  s.tenant_id = k.tenant_id and s.profile_id = k.profile_id
-         and  s.campaign_id = k.neg_scope_id and lower(trim(s.search_term)) = k.neg_term
-        where s.ds >= to_char(dateadd(to_date('${bizdate}','yyyymmdd'), -80, 'dd'), 'yyyymmdd')
-          and s.ds <= '${bizdate}'
-        group by s.tenant_id, s.profile_id, s.campaign_id, s.ad_group_id, lower(trim(s.search_term)), s.keyword_id, to_date(s.ds, 'yyyymmdd')
-    ) y
-    group by tenant_id, profile_id, campaign_id, term, d
+          ,to_date(to_char(s.report_date,'yyyy-mm-dd'), 'yyyy-mm-dd') as d
+          ,sum(s.impressions) as impr
+          ,sum(s.clicks)      as clk
+          ,cast(sum(s.cost) as double)     as cost
+          ,sum(s.order_cnt)   as ord
+          ,cast(sum(s.sale_amt) as double) as sales
+    from fenghuo_db.adv_eva_amzn_term_df s
+    inner join (select distinct tenant_id, profile_id, neg_scope_id, neg_term
+                from temp_ad_ai_sig_ops_cal_outcome_df_act
+                where neg_scope_type = 'CAMPAIGN' and neg_scope_id is not null and neg_term is not null) k
+      on  s.tenant_id = k.tenant_id and s.profile_id = k.profile_id
+     and  s.campaign_id = k.neg_scope_id and lower(trim(s.search_term)) = k.neg_term
+    where s.ds = '${bizdate}'
+      and s.report_date >= dateadd(to_date('${bizdate}','yyyymmdd'), -80, 'dd')
+    group by s.tenant_id, s.profile_id, s.campaign_id, lower(trim(s.search_term)), to_date(to_char(s.report_date,'yyyy-mm-dd'), 'yyyy-mm-dd')
 ;
 
 -- ---------------------------------------------------------------------------
@@ -414,7 +421,7 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_base as
 --          单个词占比都很小，合起来才是这次动作真正动到的流量，逐词算会把整批误判成“占比太小”。
 --          副作用：同一范围同一天的多条否词动作，范围前后表现与占比完全相同，verdict 也相同，
 --          下游按动作条数统计时会被重复计（memory_df 统计时注意）。
---    取不到的词（搜索词表只有 SP、词没出现过）不贡献点击，占比偏低，偏向判 INCONCLUSIVE，不会误判有效。
+--    取不到的词（搜索词表只有 SP/SB 没有 SD、词没出现过）不贡献点击，占比偏低，偏向判 INCONCLUSIVE，不会误判有效。
 -- ---------------------------------------------------------------------------
 drop table if exists temp_ad_ai_sig_ops_cal_outcome_df_neg_share;
 create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_neg_share as
@@ -506,7 +513,8 @@ create table if not exists temp_ad_ai_sig_ops_cal_outcome_df_data_cut as
 --            单看订单下降区分不出否词的影响（试算时否词广告组与随机广告组的“HARMED 比例”几乎没差别）。
 --      限制：同一范围同一天的多条否词动作共用同一组结果（见 7b）；
 --            范围里同期的其他动作（调价、加词、别的否词）无法剥离，范围变化是它们的合力；
---            占比用搜索词表算，只有 SP，SB/SD 的否词取不到词，占比为 0，判 INCONCLUSIVE；
+--            占比用搜索词表（adv_eva_amzn_term_df）算，含 SP/SB，没有 SD，SD 的否词取不到词，占比为 0，判 INCONCLUSIVE；
+--            SB 否词的占比未单独核对；
 --            否词(广告活动) 实测样本很少（单租户 6 天仅 12 条），规则对它未经验证；
 --            10% / 5 单 / 70% / 90% / 一半 / 30 个百分点 都是 v1 设计值，未回测。
 --

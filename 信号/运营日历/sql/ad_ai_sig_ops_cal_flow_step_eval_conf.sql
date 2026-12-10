@@ -56,6 +56,7 @@ create table if not exists ad_ai_sig_ops_cal_flow_step_eval_conf
 ,valid_to           string comment '失效日期（空为长期）'
 )
 comment 'Agent 动作意图映射（运营日历-处置流程步骤到意图）'
+lifecycle 3650
 ;
 
 insert overwrite table ad_ai_sig_ops_cal_flow_step_eval_conf

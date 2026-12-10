@@ -63,6 +63,7 @@ create table if not exists ad_ai_sig_ops_cal_intent_conf
 ,sort_no             int    comment '展示排序'
 )
 comment '意图字典（运营日历-动作意图的唯一权威定义）'
+lifecycle 3650
 ;
 
 insert overwrite table ad_ai_sig_ops_cal_intent_conf

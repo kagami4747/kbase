@@ -48,6 +48,7 @@ create table if not exists ad_ai_sig_ops_cal_intent_infer_conf
 ,valid_to         string comment '失效日期（空为长期）'
 )
 comment '非 Agent 动作意图映射（运营日历-无固定流程动作的意图定性）'
+lifecycle 3650
 ;
 
 insert overwrite table ad_ai_sig_ops_cal_intent_infer_conf

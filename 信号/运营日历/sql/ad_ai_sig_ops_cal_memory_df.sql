@@ -15,13 +15,18 @@
 --            NEW_CAMPAIGN_SUCCESS_RATE / LAST_PAUSE；CAMPAIGN_ROLE 等由业务维护；
 --         4) 同一对象同一类型只保留一行（当前态），历史变化可由每日分区回溯。
 --
--- 表结构变更（2026-12-10）：新增记忆类型 REACH_FAIL_STREAK（连续引流未成功次数），
---   依赖 outcome_df 新增的 metric_type 列（见 ad_ai_sig_ops_cal_outcome_df.sql）。
---   与既有 BID_RAISE_FAIL_STREAK 的关系：BID_RAISE_FAIL_STREAK 统计全部 BID_UP 动作，
---   不区分动作目的，是本次改动想修正的"流量目的的加价被当控转化判断"问题的根源之一；
---   REACH_FAIL_STREAK 只统计 metric_type='traffic' 的动作（不限 action_type）。
---   本轮两者并存、互不排除、不互相剔除，BID_RAISE_FAIL_STREAK 是否要收窄/改名/下线，
---   见设计文档第 7 节待确认第 10 条，本轮不动旧记忆类型的计算逻辑。
+-- 表结构变更（2026-12-10 跟随 outcome_df 重做）：outcome_df 改为"一动作一行"，
+--   verdict 枚举由 EFFECTIVE/INEFFECTIVE 改为 ACHIEVED/NOT_ACHIEVED，
+--   metric_type 列被 intent_code 取代。本文件相应调整：
+--     · 删掉所有 o.win_days = 7（outcome 不再按窗口拆行，每个动作只有一行、
+--       窗口由它的意图决定：引流 1 天、降本/放量 7 天、止损 14 天），
+--       并新增 o.intent_code is not null 作为"窗口已走完"的可评估条件——
+--       INCONCLUSIVE 的行不应参与失败次数统计；
+--     · REACH_FAIL_STREAK 的过滤条件由 metric_type='traffic' 改为 intent_code='TRAFFIC_NEW'；
+--     · 失败判定由 verdict in ('INEFFECTIVE','HARMED') 改为 ('NOT_ACHIEVED','HARMED')。
+--   BID_RAISE_FAIL_STREAK 仍统计全部 BID_UP 动作、不区分意图；
+--   REACH_FAIL_STREAK 只统计 intent_code='TRAFFIC_NEW' 的动作。
+--   两者并存、互不排除，是否收窄/改名/下线前者见设计文档第 7 节待确认第 10 条。
 -- ============================================================================
 
 create table if not exists ad_ai_sig_ops_cal_memory_df
@@ -80,11 +85,10 @@ create table if not exists temp_ad_ai_sig_ops_cal_memory_df_last_act_out as
     left join fenghuo_db.ad_ai_sig_ops_cal_outcome_df o
       on  o.ds = '${bizdate}'
      and o.action_id = a.action_id
-     and o.win_days = 7
     where a.rn = 1
 ;
 
--- 2) 连续加价未跑起来的次数（BID_UP 且 7 天窗口 INEFFECTIVE/HARMED）
+-- 2) 连续加价未跑起来的次数（BID_UP 且 verdict 为 NOT_ACHIEVED/HARMED）
 drop table if exists temp_ad_ai_sig_ops_cal_memory_df_bid_up;
 create table if not exists temp_ad_ai_sig_ops_cal_memory_df_bid_up as
     select o.tenant_id, o.profile_id, o.entity_id
@@ -94,14 +98,14 @@ create table if not exists temp_ad_ai_sig_ops_cal_memory_df_bid_up as
                               order by o.action_date_site desc, o.action_id desc) as rn
     from fenghuo_db.ad_ai_sig_ops_cal_outcome_df o
     where o.ds = '${bizdate}'
-      and o.win_days = 7
       and o.action_type = 'BID_UP'
+      and o.verdict in ('ACHIEVED','NOT_ACHIEVED','HARMED')
 ;
 
 drop table if exists temp_ad_ai_sig_ops_cal_memory_df_bid_up_brk;
 create table if not exists temp_ad_ai_sig_ops_cal_memory_df_bid_up_brk as
     select b.tenant_id, b.profile_id, b.entity_id, b.obj_key, b.action_id, b.action_date_site, b.verdict, b.rn
-          ,sum(case when verdict in ('INEFFECTIVE','HARMED') then 0 else 1 end)
+          ,sum(case when verdict in ('NOT_ACHIEVED','HARMED') then 0 else 1 end)
               over (partition by obj_key order by rn) as brk
     from temp_ad_ai_sig_ops_cal_memory_df_bid_up b
 ;
@@ -118,12 +122,12 @@ create table if not exists temp_ad_ai_sig_ops_cal_memory_df_bid_up_streak as
     group by tenant_id, profile_id, entity_id, obj_key
 ;
 
--- 2b) 连续引流未成功的次数（metric_type='traffic' 且 7 天窗口 INEFFECTIVE/HARMED）
---     与上面 BID_RAISE_FAIL_STREAK 的区别见本文件头注释"表结构变更（2026-12-10）"：
---     只统计"目的是引流"的动作（按 outcome_df.metric_type 判断，不限 action_type），
+-- 2b) 连续引流未成功的次数（intent_code='TRAFFIC_NEW' 且 verdict 为 NOT_ACHIEVED/HARMED）
+--     与上面 BID_RAISE_FAIL_STREAK 的区别见本文件头注释"表结构变更（2026-12-10 跟随 outcome_df 重做）"：
+--     只统计"意图是引流"的动作（按 outcome_df.intent_code 判断，不限 action_type），
 --     不是只看 action_type='BID_UP'。限定 perf_level='TARGET'，与 obj_key 固定写 'TARGET' 的口径一致
---     （metric_type='traffic' 目前的已知来源 BF_TRGT_04/CF_PROB_01-S5/AD_TRAF_01 兜底都是对 TARGET 对象的 BID_UP，
---     perf_level 理论上恒为 TARGET；这里显式过滤只是避免未来引入其他 perf_level 的 traffic 动作时把口径搞错）。
+--     （TRAFFIC_NEW 目前的已知来源 BF_TRGT_04/CF_PROB_01-S5/AD_TRAF_01 兜底都是对 TARGET 对象的 BID_UP，
+--     perf_level 理论上恒为 TARGET；这里显式过滤只是避免未来引入其他 perf_level 的引流动作时把口径搞错）。
 drop table if exists temp_ad_ai_sig_ops_cal_memory_df_reach;
 create table if not exists temp_ad_ai_sig_ops_cal_memory_df_reach as
     select o.tenant_id, o.profile_id, o.entity_id
@@ -133,15 +137,15 @@ create table if not exists temp_ad_ai_sig_ops_cal_memory_df_reach as
                               order by o.action_date_site desc, o.action_id desc) as rn
     from fenghuo_db.ad_ai_sig_ops_cal_outcome_df o
     where o.ds = '${bizdate}'
-      and o.win_days = 7
-      and o.metric_type = 'traffic'
+      and o.intent_code = 'TRAFFIC_NEW'
       and o.perf_level = 'TARGET'
+      and o.verdict in ('ACHIEVED','NOT_ACHIEVED','HARMED')
 ;
 
 drop table if exists temp_ad_ai_sig_ops_cal_memory_df_reach_brk;
 create table if not exists temp_ad_ai_sig_ops_cal_memory_df_reach_brk as
     select b.tenant_id, b.profile_id, b.entity_id, b.obj_key, b.action_id, b.action_date_site, b.verdict, b.rn
-          ,sum(case when verdict in ('INEFFECTIVE','HARMED') then 0 else 1 end)
+          ,sum(case when verdict in ('NOT_ACHIEVED','HARMED') then 0 else 1 end)
               over (partition by obj_key order by rn) as brk
     from temp_ad_ai_sig_ops_cal_memory_df_reach b
 ;
@@ -242,7 +246,8 @@ from (
           ,action_id as evidence
           ,action_date_site as window_start
           ,action_date_site as window_end
-          ,case when verdict is null then 0.5 when verdict = 'INCONCLUSIVE' then 0.3 else 0.8 end as confidence
+          ,case when verdict is null then 0.5 when verdict = 'INCONCLUSIVE' then 0.3
+                when verdict = 'NOT_EVALUABLE' then 0.2 else 0.8 end as confidence
           ,action_date_site as valid_from
           ,cast(null as string) as valid_to
           ,'DERIVED' as source
